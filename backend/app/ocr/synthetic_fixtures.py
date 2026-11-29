@@ -1,8 +1,9 @@
 import os
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, PngImagePlugin
+from backend.app.core.config import settings
 
-FIXTURES_DIR = Path("D:/sovoice/tests/fixtures/ocr")
+FIXTURES_DIR = Path(settings.BASE_DIR) / "tests" / "fixtures" / "ocr"
 FIXTURES_DIR.mkdir(parents=True, exist_ok=True)
 
 def create_synthetic_worksheet(

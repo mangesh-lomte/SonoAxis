@@ -1,9 +1,12 @@
 import os
+import shutil
+import tempfile
 import uuid
 import hmac
 import logging
+from pathlib import Path
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Query, Depends, Request, Response as FastAPIResponse
+from fastapi import APIRouter, Body, UploadFile, File, Form, HTTPException, status, Query, Depends, Request, Response as FastAPIResponse
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel
 
@@ -33,7 +36,7 @@ from backend.app.db.repositories.settings_repo import SettingsRepository
 
 from backend.app.schemas.patient import PatientCreate, PatientUpdate, PatientResponse
 from backend.app.schemas.report import (
-    ReportCreate, ReportUpdate, ReportResponse, ReportListItem, ReportReviewRequest
+    ReportCreate, ReportUpdate, ReportResponse, ReportListItem, ReportReviewRequest, ReportConcurrencyRequest
 )
 from datetime import datetime, timezone
 from backend.app.schemas.revision import RevisionResponse
@@ -123,6 +126,57 @@ def require_radiologist_user(current_user: Dict[str, Any] = Depends(require_auth
 
 # Protected API router: EVERY clinical and administrative route requires authentication
 router = APIRouter(prefix="/api", dependencies=[Depends(require_authenticated_session)])
+
+MAX_DOCX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_OCR_UPLOAD_BYTES = 15 * 1024 * 1024
+AUDIO_MEDIA_TYPES = {
+    ".wav": "audio/wav",
+    ".webm": "audio/webm",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+}
+
+
+def _raise_report_mutation_http_error(exc: ValueError):
+    msg = str(exc)
+    if "Concurrency conflict" in msg:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=msg)
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+
+
+def _check_expected_revision(rep: Dict[str, Any], expected_revision_number: Optional[int]) -> int:
+    if expected_revision_number is not None and expected_revision_number != rep["revision_number"]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Concurrency conflict: Report has revision {rep['revision_number']}, but client provided {expected_revision_number}.",
+        )
+    return expected_revision_number if expected_revision_number is not None else rep["revision_number"]
+
+
+async def _read_upload_bounded(
+    file: UploadFile,
+    max_bytes: int,
+    label: str = "File",
+    error_status: int = status.HTTP_413_CONTENT_TOO_LARGE,
+    chunk_size: int = 1024 * 1024,
+) -> bytes:
+    """Read an uploaded file in chunks and abort early before buffering oversized payloads."""
+    chunks = bytearray()
+    total_bytes = 0
+    try:
+        while chunk := await file.read(chunk_size):
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                max_mb = max_bytes // (1024 * 1024)
+                raise HTTPException(
+                    status_code=error_status,
+                    detail=f"{label} exceeds maximum permitted size of {max_mb} MB",
+                )
+            chunks.extend(chunk)
+        return bytes(chunks)
+    finally:
+        await file.close()
 
 
 # ================= PUBLIC ENDPOINTS (LOGIN / LOGOUT / NON-SENSITIVE HEALTH) =================
@@ -304,7 +358,7 @@ async def transcribe_audio(
                     if os.path.exists(saved_path):
                         os.remove(saved_path)
                     raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                         detail=f"Audio file exceeds maximum size of {settings.MAX_UPLOAD_SIZE_MB}MB"
                     )
                 buffer.write(chunk)
@@ -393,7 +447,7 @@ def create_report(
     if tpl:
         _authorize_template_access(tpl, current_user)
     try:
-        return ReportService.create_report(req.model_dump())
+        return ReportService.create_report(req.model_dump(), changed_by=current_user["display_name"])
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -447,20 +501,26 @@ def review_report(
         return ReportService.mark_reviewed(
             report_id=report_id,
             reviewed_by=current_user["display_name"],
-            acknowledge_unresolved=req.acknowledge_unresolved
+            acknowledge_unresolved=req.acknowledge_unresolved,
+            expected_revision_number=req.expected_revision_number,
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        _raise_report_mutation_http_error(e)
 
 @router.post("/reports/{report_id}/revert-draft", response_model=ReportResponse)
 def revert_report_to_draft(
     report_id: str,
-    _: Dict[str, Any] = Depends(require_radiologist_user),
+    req: Optional[ReportConcurrencyRequest] = Body(default=None),
+    current_user: Dict[str, Any] = Depends(require_radiologist_user),
 ):
     try:
-        return ReportService.revert_to_draft(report_id)
+        return ReportService.revert_to_draft(
+            report_id,
+            changed_by=current_user["display_name"],
+            expected_revision_number=req.expected_revision_number if req else None,
+        )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        _raise_report_mutation_http_error(e)
 
 @router.post("/reports/{report_id}/assign-unassigned", response_model=ReportResponse)
 def assign_report_unassigned_finding(
@@ -475,11 +535,12 @@ def assign_report_unassigned_finding(
             target_organ_key=req.target_organ_key,
             custom_text=req.custom_text,
             changed_by=current_user["display_name"],
+            expected_revision_number=req.expected_revision_number,
         )
     except KeyError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e).strip("'\""))
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        _raise_report_mutation_http_error(e)
 
 @router.post("/reports/{report_id}/exclude-unassigned", response_model=ReportResponse)
 def exclude_report_unassigned_finding(
@@ -493,11 +554,12 @@ def exclude_report_unassigned_finding(
             unassigned_id=req.unassigned_id,
             exclusion_reason=req.exclusion_reason,
             changed_by=current_user["display_name"],
+            expected_revision_number=req.expected_revision_number,
         )
     except KeyError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e).strip("'\""))
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        _raise_report_mutation_http_error(e)
 
 # ================= REPORT AUDIO & STRUCTURING WORKFLOW =================
 
@@ -505,15 +567,22 @@ def exclude_report_unassigned_finding(
 async def attach_and_transcribe_audio(
     report_id: str,
     file: UploadFile = File(...),
-    model_name: Optional[str] = Form(None)
+    model_name: Optional[str] = Form(None),
+    expected_revision_number: Optional[int] = Form(None),
+    current_user: Dict[str, Any] = Depends(require_authenticated_session),
 ):
     # 1. Verify report exists
     rep = ReportService.get_report(report_id)
     if not rep:
         raise HTTPException(status_code=404, detail=f"Report '{report_id}' not found.")
+    check_rev = _check_expected_revision(rep, expected_revision_number)
 
-    # 2. Read bytes
-    content = await file.read()
+    # 2. Read bytes cleanly with size guard
+    content = await _read_upload_bounded(
+        file,
+        max_bytes=settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
+        label="Audio file",
+    )
     filename = file.filename or "audio.wav"
 
     # 3. Save audio file locally
@@ -540,29 +609,41 @@ async def attach_and_transcribe_audio(
         "original_transcript": transcript_text if not rep.get("original_transcript") else rep["original_transcript"],
         "edited_transcript": transcript_text
     }
-    updated_rep = ReportService.update_report(
-        report_id=report_id,
-        data=update_data,
-        change_type="AUDIO_DICTATION"
-    )
-    return updated_rep
+    try:
+        updated_rep = ReportService.update_report(
+            report_id=report_id,
+            data=update_data,
+            change_type="AUDIO_DICTATION",
+            expected_revision_number=check_rev,
+            changed_by=current_user["display_name"],
+        )
+        return updated_rep
+    except ValueError as e:
+        _raise_report_mutation_http_error(e)
 
 class StructureReportRequest(BaseModel):
     transcript_text: str
     force_regenerate: bool = False
     transcript_source: Optional[str] = None
+    expected_revision_number: Optional[int] = None
 
 @router.post("/reports/{report_id}/structure", response_model=ReportResponse)
-def structure_report_transcript(report_id: str, req: StructureReportRequest):
+def structure_report_transcript(
+    report_id: str,
+    req: StructureReportRequest,
+    current_user: Dict[str, Any] = Depends(require_authenticated_session),
+):
     try:
         return ReportService.structure_and_save_report(
             report_id=report_id,
             transcript_text=req.transcript_text,
             force_regenerate=req.force_regenerate,
-            transcript_source=req.transcript_source
+            transcript_source=req.transcript_source,
+            expected_revision_number=req.expected_revision_number,
+            changed_by=current_user["display_name"],
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        _raise_report_mutation_http_error(e)
 
 @router.get("/audio/{audio_id}")
 def stream_audio_file(audio_id: str):
@@ -570,7 +651,9 @@ def stream_audio_file(audio_id: str):
         path = AudioStorageService.get_audio_file_path(audio_id)
         if not path:
             raise HTTPException(status_code=404, detail="Audio file not found.")
-        return FileResponse(path, media_type="audio/wav")
+        ext = os.path.splitext(path)[1].lower()
+        media_type = AUDIO_MEDIA_TYPES.get(ext, "application/octet-stream")
+        return FileResponse(path, media_type=media_type)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
@@ -579,23 +662,32 @@ def stream_audio_file(audio_id: str):
 class ApplyPresetRequest(BaseModel):
     section_key: str
     preset_name: Optional[str] = None
+    expected_revision_number: Optional[int] = None
 
 class RemovePresetRequest(BaseModel):
     section_key: str
+    expected_revision_number: Optional[int] = None
 
 @router.post("/reports/{report_id}/recordings", response_model=ReportResponse)
 async def add_additional_recording(
     report_id: str,
     file: UploadFile = File(...),
-    model_name: Optional[str] = Form(None)
+    model_name: Optional[str] = Form(None),
+    expected_revision_number: Optional[int] = Form(None),
+    current_user: Dict[str, Any] = Depends(require_authenticated_session),
 ):
     rep = ReportService.get_report(report_id)
     if not rep:
         raise HTTPException(status_code=404, detail=f"Report '{report_id}' not found.")
     if rep.get("is_reviewed"):
         raise HTTPException(status_code=400, detail="Cannot attach recording to a finalized/reviewed report.")
+    check_rev = _check_expected_revision(rep, expected_revision_number)
 
-    content = await file.read()
+    content = await _read_upload_bounded(
+        file,
+        max_bytes=settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
+        label="Audio file",
+    )
     filename = file.filename or "recording.wav"
 
     try:
@@ -644,12 +736,17 @@ async def add_additional_recording(
         "impression": merged_structured.impression or rep.get("impression")
     }
 
-    updated_rep = ReportService.update_report(
-        report_id=report_id,
-        data=update_data,
-        change_type="ADD_RECORDING"
-    )
-    return updated_rep
+    try:
+        updated_rep = ReportService.update_report(
+            report_id=report_id,
+            data=update_data,
+            change_type="ADD_RECORDING",
+            expected_revision_number=check_rev,
+            changed_by=current_user["display_name"],
+        )
+        return updated_rep
+    except ValueError as e:
+        _raise_report_mutation_http_error(e)
 
 @router.get("/reports/{report_id}/recordings")
 def list_report_recordings(report_id: str):
@@ -664,12 +761,17 @@ def get_presets(category: Optional[str] = Query(None)):
     return NORMAL_PRESETS_CATALOG
 
 @router.post("/reports/{report_id}/apply-preset", response_model=ReportResponse)
-def apply_section_preset(report_id: str, req: ApplyPresetRequest):
+def apply_section_preset(
+    report_id: str,
+    req: ApplyPresetRequest,
+    current_user: Dict[str, Any] = Depends(require_authenticated_session),
+):
     rep = ReportService.get_report(report_id)
     if not rep:
         raise HTTPException(status_code=404, detail=f"Report '{report_id}' not found.")
     if rep.get("is_reviewed"):
         raise HTTPException(status_code=400, detail="Cannot modify reviewed report.")
+    check_rev = _check_expected_revision(rep, req.expected_revision_number)
 
     preset = get_preset_for_section(req.section_key)
     if not preset:
@@ -704,15 +806,29 @@ def apply_section_preset(report_id: str, req: ApplyPresetRequest):
     update_data = {
         "structured_findings": structured
     }
-    return ReportService.update_report(report_id, update_data, change_type="APPLY_PRESET")
+    try:
+        return ReportService.update_report(
+            report_id,
+            update_data,
+            change_type="APPLY_PRESET",
+            expected_revision_number=check_rev,
+            changed_by=current_user["display_name"],
+        )
+    except ValueError as e:
+        _raise_report_mutation_http_error(e)
 
 @router.post("/reports/{report_id}/remove-preset", response_model=ReportResponse)
-def remove_section_preset(report_id: str, req: RemovePresetRequest):
+def remove_section_preset(
+    report_id: str,
+    req: RemovePresetRequest,
+    current_user: Dict[str, Any] = Depends(require_authenticated_session),
+):
     rep = ReportService.get_report(report_id)
     if not rep:
         raise HTTPException(status_code=404, detail=f"Report '{report_id}' not found.")
     if rep.get("is_reviewed"):
         raise HTTPException(status_code=400, detail="Cannot modify reviewed report.")
+    check_rev = _check_expected_revision(rep, req.expected_revision_number)
 
     structured = rep.get("structured_findings") or {}
     sections = structured.get("sections") or []
@@ -736,7 +852,16 @@ def remove_section_preset(report_id: str, req: RemovePresetRequest):
     update_data = {
         "structured_findings": structured
     }
-    return ReportService.update_report(report_id, update_data, change_type="REMOVE_PRESET")
+    try:
+        return ReportService.update_report(
+            report_id,
+            update_data,
+            change_type="REMOVE_PRESET",
+            expected_revision_number=check_rev,
+            changed_by=current_user["display_name"],
+        )
+    except ValueError as e:
+        _raise_report_mutation_http_error(e)
 
 @router.get("/structuring/checklist/{report_id}")
 def get_report_checklist(report_id: str):
@@ -758,12 +883,17 @@ def get_report_checklist(report_id: str):
     }
 
 @router.post("/reports/{report_id}/recalculate", response_model=ReportResponse)
-def recalculate_report(report_id: str):
+def recalculate_report(
+    report_id: str,
+    req: Optional[ReportConcurrencyRequest] = Body(default=None),
+    current_user: Dict[str, Any] = Depends(require_authenticated_session),
+):
     rep = ReportService.get_report(report_id)
     if not rep:
         raise HTTPException(status_code=404, detail=f"Report '{report_id}' not found.")
     if rep.get("is_reviewed"):
         raise HTTPException(status_code=400, detail="Cannot modify reviewed report.")
+    check_rev = _check_expected_revision(rep, req.expected_revision_number if req else None)
 
     structured = rep.get("structured_findings") or {}
     recalc_data = recalculate_report_calculations(structured)
@@ -771,7 +901,16 @@ def recalculate_report(report_id: str):
     update_data = {
         "structured_findings": recalc_data
     }
-    return ReportService.update_report(report_id, update_data, change_type="RECALCULATE")
+    try:
+        return ReportService.update_report(
+            report_id,
+            update_data,
+            change_type="RECALCULATE",
+            expected_revision_number=check_rev,
+            changed_by=current_user["display_name"],
+        )
+    except ValueError as e:
+        _raise_report_mutation_http_error(e)
 
 # ================= OCR & MACHINE PRINTOUT MEASUREMENT EXTRACTION =================
 
@@ -798,7 +937,12 @@ async def upload_machine_printout(
 
     ocr_mode = mode if mode in ("auto", "region", "full") else "auto"
 
-    content = await file.read()
+    content = await _read_upload_bounded(
+        file,
+        max_bytes=MAX_OCR_UPLOAD_BYTES,
+        label="Image file",
+        error_status=status.HTTP_400_BAD_REQUEST,
+    )
     try:
         structured = rep.get("structured_findings") or {}
         existing_sections = structured.get("sections")
@@ -822,19 +966,24 @@ async def upload_machine_printout(
 def get_ocr_image(report_id: str, filename: str):
     clean_report_id = os.path.basename(report_id)
     clean_filename = os.path.basename(filename)
-    base_dir = os.path.abspath("D:/sovoice/data/ocr_uploads")
+    base_dir = os.path.abspath(settings.OCR_UPLOAD_DIR)
     file_path = os.path.abspath(os.path.join(base_dir, clean_report_id, clean_filename))
-    if not file_path.startswith(base_dir) or not os.path.isfile(file_path):
+    if os.path.commonpath([base_dir, file_path]) != base_dir or not os.path.isfile(file_path):
         raise HTTPException(status_code=404, detail="OCR image not found.")
     return FileResponse(file_path)
 
 @router.post("/reports/{report_id}/ocr/confirm", response_model=ReportResponse)
-def confirm_ocr_measurements(report_id: str, req: OCRConfirmRequest):
+def confirm_ocr_measurements(
+    report_id: str,
+    req: OCRConfirmRequest,
+    current_user: Dict[str, Any] = Depends(require_authenticated_session),
+):
     rep = ReportService.get_report(report_id)
     if not rep:
         raise HTTPException(status_code=404, detail=f"Report '{report_id}' not found.")
     if rep.get("is_reviewed"):
         raise HTTPException(status_code=400, detail="Cannot modify reviewed report.")
+    check_rev = _check_expected_revision(rep, req.expected_revision_number)
 
     structured = rep.get("structured_findings") or {}
     sections = structured.get("sections") or []
@@ -964,7 +1113,16 @@ def confirm_ocr_measurements(report_id: str, req: OCRConfirmRequest):
     update_data = {
         "structured_findings": recalculated
     }
-    return ReportService.update_report(report_id, update_data, change_type="OCR_MEASUREMENT_CONFIRMATION")
+    try:
+        return ReportService.update_report(
+            report_id,
+            update_data,
+            change_type="OCR_MEASUREMENT_CONFIRMATION",
+            expected_revision_number=check_rev,
+            changed_by=current_user["display_name"],
+        )
+    except ValueError as e:
+        _raise_report_mutation_http_error(e)
 
 
 # ================= EXPORT & PREVIEW =================
@@ -1135,13 +1293,17 @@ async def import_single_template(
     category: Optional[str] = Form(None),
     current_user: Dict[str, Any] = Depends(require_authenticated_session),
 ):
-    if not file.filename.lower().endswith(".docx"):
+    if not (file.filename or "").lower().endswith(".docx"):
         raise HTTPException(status_code=400, detail="Only Microsoft Word (.docx) files are supported.")
     try:
-        content = await file.read()
+        content = await _read_upload_bounded(
+            file,
+            max_bytes=MAX_DOCX_UPLOAD_BYTES,
+            label="DOCX template",
+        )
         tpl = TemplateService.import_template(
             file_bytes=content,
-            filename=file.filename,
+            filename=file.filename or "template.docx",
             custom_name=custom_name,
             category=category,
             created_by_user_id=current_user["id"],
@@ -1149,6 +1311,8 @@ async def import_single_template(
             is_shared=(current_user.get("role") == "Administrator"),
         )
         return tpl
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.warning(f"Template import rejected: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -1164,32 +1328,45 @@ async def import_bulk_templates(
     imported = []
     errors = []
     for f in files:
-        if not f.filename.lower().endswith(".docx"):
-            errors.append(f"{f.filename}: not a .docx file")
+        fname = f.filename or ""
+        if not fname.lower().endswith(".docx"):
+            errors.append(f"{fname or 'unnamed'}: not a .docx file")
             continue
         try:
-            content = await f.read()
+            content = await _read_upload_bounded(
+                f,
+                max_bytes=MAX_DOCX_UPLOAD_BYTES,
+                label="DOCX template",
+            )
             tpl = TemplateService.import_template(
                 file_bytes=content,
-                filename=f.filename,
+                filename=fname,
                 created_by_user_id=current_user["id"],
                 created_by_name=current_user["display_name"],
                 is_shared=(current_user.get("role") == "Administrator"),
             )
             imported.append(tpl)
+        except HTTPException:
+            raise
         except Exception as e:
-            errors.append(f"{f.filename}: {str(e)}")
+            errors.append(f"{fname}: {str(e)}")
     if not imported and errors:
         raise HTTPException(status_code=400, detail="; ".join(errors))
     return imported
 
 @router.post("/templates/extract-structure", response_model=DocStructureResponse)
 async def extract_template_structure(file: UploadFile = File(...)):
-    if not file.filename.lower().endswith(".docx"):
+    if not (file.filename or "").lower().endswith(".docx"):
         raise HTTPException(status_code=400, detail="Only Microsoft Word (.docx) files are supported.")
     try:
-        content = await file.read()
-        return TemplateService.extract_docx_structure(content, file.filename)
+        content = await _read_upload_bounded(
+            file,
+            max_bytes=MAX_DOCX_UPLOAD_BYTES,
+            label="DOCX template",
+        )
+        return TemplateService.extract_docx_structure(content, file.filename or "template.docx")
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.warning(f"Structure extraction rejected: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -1389,25 +1566,37 @@ def create_backup(_: Dict[str, Any] = Depends(require_admin_user)):
 def list_backups(_: Dict[str, Any] = Depends(require_admin_user)):
     return {"backups": BackupService.list_backups()}
 
+def _resolve_safe_backup_path(filename: str) -> Path:
+    if not filename or filename in (".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid backup filename.")
+    if "/" in filename or "\\" in filename or os.path.isabs(filename) or os.path.splitdrive(filename)[0]:
+        raise HTTPException(status_code=400, detail="Invalid backup filename: path separators are not allowed.")
+    candidate = Path(filename)
+    if candidate.name != filename or Path(filename).suffix.lower() != ".db":
+        raise HTTPException(status_code=400, detail="Invalid backup filename: expected a .db file inside backups.")
+    backup_root = Path(settings.BACKUP_DIR).resolve()
+    resolved_target = (backup_root / filename).resolve()
+    if not resolved_target.is_relative_to(backup_root) or resolved_target.parent != backup_root:
+        raise HTTPException(status_code=400, detail="Invalid backup path outside backup directory.")
+    return resolved_target
+
+
 @router.post("/backups/test-restore")
 def test_restore_backup(
     filename: str = Query(..., description="Backup filename to test restore"),
     _: Dict[str, Any] = Depends(require_admin_user),
 ):
-    target_path = os.path.join(settings.BACKUP_DIR, filename)
-    if not os.path.exists(target_path):
+    target_path = _resolve_safe_backup_path(filename)
+    if not target_path.is_file():
         raise HTTPException(status_code=404, detail="Backup file not found.")
 
-    temp_db_path = os.path.join(settings.BACKUP_DIR, f"temp_restore_{uuid.uuid4().hex[:8]}.db")
+    temp_dir = tempfile.mkdtemp(prefix="sonoaxis_restore_")
+    temp_db_path = os.path.join(temp_dir, "restore_check.db")
     try:
-        res = BackupService.test_restore_to_temp(target_path, temp_db_path)
+        res = BackupService.test_restore_to_temp(str(target_path), temp_db_path)
         return res
     except Exception as e:
         logger.error(f"Test restore failed: {e}")
         raise HTTPException(status_code=500, detail=f"Restore verification failed: {e}")
     finally:
-        if os.path.exists(temp_db_path):
-            try:
-                os.remove(temp_db_path)
-            except Exception:
-                pass
+        shutil.rmtree(temp_dir, ignore_errors=True)

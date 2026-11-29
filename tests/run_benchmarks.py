@@ -26,7 +26,7 @@ def get_avail_ram_mb():
     return round(stat.ullAvailPhys / (1024 * 1024), 2)
 
 service = SpeechRecognitionService.get_instance()
-fixtures_dir = os.path.abspath("D:/sovoice/tests/fixtures")
+fixtures_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "fixtures"))
 
 test_cases = [
     {
@@ -111,7 +111,7 @@ for model_name in models_to_test:
     }
 
 # Save results JSON
-benchmark_json_path = os.path.join("D:/sovoice/research", "benchmark_results.json")
+benchmark_json_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "research", "benchmark_results.json")
 with open(benchmark_json_path, "w", encoding="utf-8") as fp:
     json.dump(all_results, fp, indent=2)
 

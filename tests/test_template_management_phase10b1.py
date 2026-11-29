@@ -2,9 +2,11 @@ import pytest
 import os
 import docx
 
-FICTIONAL_TEMPLATE_PATH = r"D:\sovoice\references\fictional_templates\carotid-doppler-test.docx"
+from backend.app.core.config import settings
 
-def test_template_management_lifecycle_phase10b1(admin_client, client):
+FICTIONAL_TEMPLATE_PATH = os.path.join(settings.REFERENCES_DIR, "fictional_templates", "carotid-doppler-test.docx")
+
+def test_template_management_lifecycle_phase10b1(admin_client, client, tmp_path):
     assert os.path.exists(FICTIONAL_TEMPLATE_PATH), "Fictional template docx must exist"
 
     # 1. Import Template (Administrator)
@@ -86,7 +88,7 @@ def test_template_management_lifecycle_phase10b1(admin_client, client):
     assert res_docx.status_code == 200
     assert len(res_docx.content) > 1000
 
-    out_docx_path = os.path.join(r"D:\sovoice\references\fictional_templates", "pytest_carotid_export.docx")
+    out_docx_path = os.path.join(str(tmp_path), "pytest_carotid_export.docx")
     with open(out_docx_path, "wb") as f:
         f.write(res_docx.content)
 

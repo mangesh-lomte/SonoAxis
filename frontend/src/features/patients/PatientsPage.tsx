@@ -121,7 +121,7 @@ export const PatientsPage: React.FC = () => {
       await loadPatients(searchQuery);
     } catch (err: any) {
       if (err.status === 409) {
-        alert('This patient has existing reports. Check "Force delete" to delete patient and all linked reports.');
+        alert('This patient has existing reports. Click "Confirm Delete" again to delete the patient profile and unlink those records (clinical reports remain preserved).');
         setDeleteForce(true);
       } else {
         alert(err.message || 'Failed to delete patient');
@@ -369,8 +369,8 @@ export const PatientsPage: React.FC = () => {
             </div>
             {deleteForce && (
               <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
-                Patient has associated ultrasound studies. Deleting will cascade and permanently remove all linked
-                reports.
+                Patient has associated ultrasound studies. Deleting this patient profile will unlink those records while
+                preserving existing clinical reports.
               </div>
             )}
             <div className="flex gap-2">

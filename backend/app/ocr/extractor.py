@@ -4,9 +4,10 @@ import re
 import uuid
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple, Union
+from backend.app.core.config import settings
 from backend.app.schemas.ocr import OCRCandidateMeasurement, BoundingBox, OCRAssignableField
 
-ALIASES_CONFIG_PATH = Path("D:/sovoice/data/config/ocr_aliases.json")
+ALIASES_CONFIG_PATH = Path(settings.OCR_ALIASES_FILE)
 
 # Standard unit aliases (also matches unit glued onto digits like 14.2cm, 6.4mm)
 UNIT_PATTERNS = {
@@ -281,11 +282,12 @@ DEFAULT_ANATOMICAL_MAPPINGS: List[Dict[str, Any]] = [
 def load_anatomical_mappings() -> List[Dict[str, Any]]:
     """
     Loads configurable anatomical alias mappings. Allows custom institutional aliases in
-    D:/sovoice/data/config/ocr_aliases.json to prepend or extend DEFAULT_ANATOMICAL_MAPPINGS.
+    settings.OCR_ALIASES_FILE to prepend or extend DEFAULT_ANATOMICAL_MAPPINGS.
     """
-    if ALIASES_CONFIG_PATH.is_file():
+    aliases_path = Path(settings.OCR_ALIASES_FILE)
+    if aliases_path.is_file():
         try:
-            custom = json.loads(ALIASES_CONFIG_PATH.read_text(encoding="utf-8"))
+            custom = json.loads(aliases_path.read_text(encoding="utf-8"))
             if isinstance(custom, list):
                 valid_custom = [
                     m for m in custom

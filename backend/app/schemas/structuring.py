@@ -120,10 +120,12 @@ class ManualAssignmentRequest(BaseModel):
     unassigned_id: str
     target_organ_key: str
     custom_text: Optional[str] = None
+    expected_revision_number: Optional[int] = None
 
 class ExcludeUnassignedRequest(BaseModel):
     unassigned_id: str
     exclusion_reason: str = Field(..., min_length=3, description="Documented clinical reason for excluding finding")
+    expected_revision_number: Optional[int] = None
 
 class ValidationRequest(BaseModel):
     report: StructuredReport

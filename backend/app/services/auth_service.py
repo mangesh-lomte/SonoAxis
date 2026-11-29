@@ -10,9 +10,10 @@ from typing import Optional, Dict, Any, List, Tuple
 
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
+from backend.app.core.config import settings
 from backend.app.db.connection import get_db
 
-AUTH_SECRET_FILE = Path("D:/sovoice/data/config/auth_secret.key")
+AUTH_SECRET_FILE = Path(settings.AUTH_SECRET_FILE)
 SESSION_COOKIE_NAME = "sonoaxis_session"
 CSRF_COOKIE_NAME = "sonoaxis_csrf"
 SESSION_TTL_SECONDS = 8 * 3600  # 8 hours
@@ -38,13 +39,14 @@ class RateLimitError(Exception):
 
 
 def _get_signing_secret() -> bytes:
-    AUTH_SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
-    if AUTH_SECRET_FILE.is_file():
-        data = AUTH_SECRET_FILE.read_bytes().strip()
+    secret_file = Path(settings.AUTH_SECRET_FILE)
+    secret_file.parent.mkdir(parents=True, exist_ok=True)
+    if secret_file.is_file():
+        data = secret_file.read_bytes().strip()
         if len(data) >= 32:
             return data
     secret = secrets.token_hex(32).encode("utf-8")
-    AUTH_SECRET_FILE.write_bytes(secret)
+    secret_file.write_bytes(secret)
     return secret
 
 

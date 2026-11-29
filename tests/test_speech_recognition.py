@@ -5,7 +5,7 @@ from backend.app.main import app
 from backend.app.services.speech_service import SpeechRecognitionService
 from backend.app.core.config import settings
 
-fixtures_dir = os.path.abspath("D:/sovoice/tests/fixtures")
+fixtures_dir = os.path.join(settings.BASE_DIR, "tests", "fixtures")
 
 @pytest.fixture(scope="session")
 def speech_service():

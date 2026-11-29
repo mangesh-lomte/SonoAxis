@@ -23,11 +23,11 @@ HEADING_REGEX = re.compile(r"^([A-Z\s/&-]+)\s*:\s*")
 
 
 class TemplateService:
-    TEMPLATES_UPLOAD_DIR = os.path.join("uploads", "templates")
+    TEMPLATES_UPLOAD_DIR = settings.TEMPLATE_UPLOADS_DIR
 
     @classmethod
     def _ensure_upload_dir(cls):
-        os.makedirs(cls.TEMPLATES_UPLOAD_DIR, exist_ok=True)
+        os.makedirs(settings.TEMPLATE_UPLOADS_DIR, exist_ok=True)
 
     @classmethod
     def extract_docx_structure(cls, docx_bytes: bytes, file_name: str) -> DocStructureResponse:
@@ -192,7 +192,7 @@ class TemplateService:
 
         t_id = f"tpl-{uuid.uuid4().hex[:10]}"
         safe_filename = f"{t_id}_{re.sub(r'[^a-zA-Z0-9_.-]', '_', filename)}"
-        file_path = os.path.join(cls.TEMPLATES_UPLOAD_DIR, safe_filename)
+        file_path = os.path.join(settings.TEMPLATE_UPLOADS_DIR, safe_filename)
 
         with open(file_path, "wb") as f:
             f.write(file_bytes)

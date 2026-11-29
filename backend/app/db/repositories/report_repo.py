@@ -7,7 +7,7 @@ from backend.app.structuring.templates import TEMPLATES_CATALOG, get_template_de
 
 class ReportRepository:
     @staticmethod
-    def create(conn: sqlite3.Connection, data: Dict[str, Any]) -> Dict[str, Any]:
+    def create(conn: sqlite3.Connection, data: Dict[str, Any], changed_by: str = "clinician") -> Dict[str, Any]:
         report_uuid = str(uuid.uuid4())
         now = datetime.now(timezone.utc).isoformat()
         report_date = data.get("report_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -91,7 +91,7 @@ class ReportRepository:
         # Create initial revision record
         created_report = ReportRepository.get_by_id(conn, report_uuid)
         ReportRepository._create_revision(
-            conn, report_uuid, 1, "CREATE", created_report, is_reviewed=False
+            conn, report_uuid, 1, "CREATE", created_report, is_reviewed=False, changed_by=changed_by
         )
 
         return created_report
@@ -204,12 +204,9 @@ class ReportRepository:
         if not existing:
             raise ValueError(f"Report '{report_uuid}' not found.")
 
-        # Optimistic Concurrency check
+        # Check for expected revision before building update payload
         expected_rev = data.get("expected_revision_number")
-        if expected_rev is not None and expected_rev != existing["revision_number"]:
-            raise ValueError(
-                f"Concurrency conflict: Report has revision {existing['revision_number']}, but client provided {expected_rev}."
-            )
+        check_rev = ReportRepository._resolve_expected_revision(existing, expected_rev)
 
         now = datetime.now(timezone.utc).isoformat()
         new_rev = existing["revision_number"] + 1
@@ -272,8 +269,18 @@ class ReportRepository:
                     fields.append("patient_snapshot = ?")
                     values.append(json.dumps(snapshot))
 
-        values.append(report_uuid)
-        conn.execute(f"UPDATE reports SET {', '.join(fields)} WHERE id = ?", values)
+        check_rev = expected_rev if expected_rev is not None else existing["revision_number"]
+        values.extend([report_uuid, check_rev])
+        cur = conn.execute(
+            f"UPDATE reports SET {', '.join(fields)} WHERE id = ? AND revision_number = ?",
+            values,
+        )
+        if cur.rowcount == 0:
+            latest = ReportRepository.get_by_id(conn, report_uuid)
+            actual_rev = latest["revision_number"] if latest else "unknown"
+            raise ValueError(
+                f"Concurrency conflict: Report has revision {actual_rev}, but client provided {check_rev}."
+            )
 
         updated_report = ReportRepository.get_by_id(conn, report_uuid)
         ReportRepository._create_revision(
@@ -282,15 +289,34 @@ class ReportRepository:
         return updated_report
 
     @staticmethod
+    def _resolve_expected_revision(existing: Dict[str, Any], expected_rev: Optional[int]) -> int:
+        if expected_rev is not None and expected_rev != existing["revision_number"]:
+            raise ValueError(
+                f"Concurrency conflict: Report has revision {existing['revision_number']}, but client provided {expected_rev}."
+            )
+        return expected_rev if expected_rev is not None else existing["revision_number"]
+
+    @staticmethod
+    def _ensure_revision_updated(conn: sqlite3.Connection, cur: sqlite3.Cursor, report_uuid: str, check_rev: int) -> None:
+        if cur.rowcount == 0:
+            latest = ReportRepository.get_by_id(conn, report_uuid)
+            actual_rev = latest["revision_number"] if latest else "unknown"
+            raise ValueError(
+                f"Concurrency conflict: Report has revision {actual_rev}, but client provided {check_rev}."
+            )
+
+    @staticmethod
     def mark_reviewed(
         conn: sqlite3.Connection,
         report_uuid: str,
         reviewed_by: str,
-        acknowledge_unresolved: bool = False
+        acknowledge_unresolved: bool = False,
+        expected_revision_number: Optional[int] = None,
     ) -> Dict[str, Any]:
         existing = ReportRepository.get_by_id(conn, report_uuid)
         if not existing:
             raise ValueError(f"Report '{report_uuid}' not found.")
+        check_rev = ReportRepository._resolve_expected_revision(existing, expected_revision_number)
 
         # Check for unresolved unassigned findings (must be resolved or explicitly excluded with reason)
         findings = existing.get("structured_findings") or {}
@@ -314,7 +340,7 @@ class ReportRepository:
         now = datetime.now(timezone.utc).isoformat()
         new_rev = existing["revision_number"] + 1
 
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE reports SET
                 status = 'REVIEWED',
@@ -323,10 +349,11 @@ class ReportRepository:
                 reviewed_at = ?,
                 revision_number = ?,
                 updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND revision_number = ?
             """,
-            (reviewed_by.strip(), now, new_rev, now, report_uuid)
+            (reviewed_by.strip(), now, new_rev, now, report_uuid, check_rev)
         )
+        ReportRepository._ensure_revision_updated(conn, cur, report_uuid, check_rev)
 
         updated_report = ReportRepository.get_by_id(conn, report_uuid)
         ReportRepository._create_revision(
@@ -335,15 +362,21 @@ class ReportRepository:
         return updated_report
 
     @staticmethod
-    def revert_to_draft(conn: sqlite3.Connection, report_uuid: str) -> Dict[str, Any]:
+    def revert_to_draft(
+        conn: sqlite3.Connection,
+        report_uuid: str,
+        changed_by: str = "clinician",
+        expected_revision_number: Optional[int] = None,
+    ) -> Dict[str, Any]:
         existing = ReportRepository.get_by_id(conn, report_uuid)
         if not existing:
             raise ValueError(f"Report '{report_uuid}' not found.")
+        check_rev = ReportRepository._resolve_expected_revision(existing, expected_revision_number)
 
         now = datetime.now(timezone.utc).isoformat()
         new_rev = existing["revision_number"] + 1
 
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE reports SET
                 status = 'DRAFT',
@@ -352,13 +385,16 @@ class ReportRepository:
                 reviewed_at = NULL,
                 revision_number = ?,
                 updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND revision_number = ?
             """,
-            (new_rev, now, report_uuid)
+            (new_rev, now, report_uuid, check_rev)
         )
+        ReportRepository._ensure_revision_updated(conn, cur, report_uuid, check_rev)
 
         updated_report = ReportRepository.get_by_id(conn, report_uuid)
-        ReportRepository._create_revision(conn, report_uuid, new_rev, "UNREVIEW", updated_report, is_reviewed=False)
+        ReportRepository._create_revision(
+            conn, report_uuid, new_rev, "UNREVIEW", updated_report, is_reviewed=False, changed_by=changed_by
+        )
         return updated_report
 
     @staticmethod

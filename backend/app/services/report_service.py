@@ -28,9 +28,9 @@ def _append_sentence(existing: Optional[str], addition: str) -> str:
 
 class ReportService:
     @staticmethod
-    def create_report(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
+    def create_report(data: Dict[str, Any], db_path: Optional[str] = None, changed_by: str = "clinician") -> Dict[str, Any]:
         with get_db(db_path) as conn:
-            return ReportRepository.create(conn, data)
+            return ReportRepository.create(conn, data, changed_by=changed_by)
 
     @staticmethod
     def get_report(report_id: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -71,7 +71,9 @@ class ReportService:
         audio_segments: Optional[List[Dict[str, Any]]] = None,
         force_regenerate: bool = False,
         db_path: Optional[str] = None,
-        transcript_source: Optional[str] = None
+        transcript_source: Optional[str] = None,
+        expected_revision_number: Optional[int] = None,
+        changed_by: str = "clinician",
     ) -> Dict[str, Any]:
         """
         Runs the deterministic structuring engine on transcript_text and persists
@@ -81,6 +83,7 @@ class ReportService:
             existing = ReportRepository.get_by_id(conn, report_id)
             if not existing:
                 raise ValueError(f"Report '{report_id}' not found.")
+            ReportRepository._resolve_expected_revision(existing, expected_revision_number)
 
             # Determine accurate source attribution
             resolved_source = transcript_source
@@ -121,24 +124,45 @@ class ReportService:
                 "structured_findings": structured.model_dump(),
                 "impression": structured.impression
             }
+            if expected_revision_number is not None:
+                update_data["expected_revision_number"] = expected_revision_number
 
             change_type = "REGENERATE" if force_regenerate else "STRUCTURING"
-            return ReportRepository.update(conn, report_id, update_data, change_type=change_type)
+            return ReportRepository.update(
+                conn, report_id, update_data, change_type=change_type, changed_by=changed_by
+            )
 
     @staticmethod
     def mark_reviewed(
         report_id: str,
         reviewed_by: str,
         acknowledge_unresolved: bool = False,
-        db_path: Optional[str] = None
+        db_path: Optional[str] = None,
+        expected_revision_number: Optional[int] = None,
     ) -> Dict[str, Any]:
         with get_db(db_path) as conn:
-            return ReportRepository.mark_reviewed(conn, report_id, reviewed_by, acknowledge_unresolved)
+            return ReportRepository.mark_reviewed(
+                conn,
+                report_id,
+                reviewed_by,
+                acknowledge_unresolved,
+                expected_revision_number=expected_revision_number,
+            )
 
     @staticmethod
-    def revert_to_draft(report_id: str, db_path: Optional[str] = None) -> Dict[str, Any]:
+    def revert_to_draft(
+        report_id: str,
+        db_path: Optional[str] = None,
+        changed_by: str = "clinician",
+        expected_revision_number: Optional[int] = None,
+    ) -> Dict[str, Any]:
         with get_db(db_path) as conn:
-            return ReportRepository.revert_to_draft(conn, report_id)
+            return ReportRepository.revert_to_draft(
+                conn,
+                report_id,
+                changed_by=changed_by,
+                expected_revision_number=expected_revision_number,
+            )
 
     @staticmethod
     def delete_report(report_id: str, db_path: Optional[str] = None) -> bool:
@@ -260,11 +284,13 @@ class ReportService:
         custom_text: Optional[str] = None,
         changed_by: str = "clinician",
         db_path: Optional[str] = None,
+        expected_revision_number: Optional[int] = None,
     ) -> Dict[str, Any]:
         with get_db(db_path) as conn:
             existing = ReportRepository.get_by_id(conn, report_id)
             if not existing:
                 raise KeyError(f"Report '{report_id}' not found.")
+            ReportRepository._resolve_expected_revision(existing, expected_revision_number)
             updated_sf = ReportService.apply_unassigned_assignment(
                 existing.get("structured_findings") or {},
                 unassigned_id=unassigned_id,
@@ -272,6 +298,8 @@ class ReportService:
                 custom_text=custom_text,
             )
             update_payload: Dict[str, Any] = {"structured_findings": updated_sf}
+            if expected_revision_number is not None:
+                update_payload["expected_revision_number"] = expected_revision_number
             if target_organ_key == "impression" and updated_sf.get("impression") is not None:
                 update_payload["impression"] = updated_sf["impression"]
             return ReportRepository.update(
@@ -285,16 +313,21 @@ class ReportService:
         exclusion_reason: str,
         changed_by: str = "clinician",
         db_path: Optional[str] = None,
+        expected_revision_number: Optional[int] = None,
     ) -> Dict[str, Any]:
         with get_db(db_path) as conn:
             existing = ReportRepository.get_by_id(conn, report_id)
             if not existing:
                 raise KeyError(f"Report '{report_id}' not found.")
+            ReportRepository._resolve_expected_revision(existing, expected_revision_number)
             updated_sf = ReportService.apply_unassigned_exclusion(
                 existing.get("structured_findings") or {},
                 unassigned_id=unassigned_id,
                 exclusion_reason=exclusion_reason,
             )
+            update_payload: Dict[str, Any] = {"structured_findings": updated_sf}
+            if expected_revision_number is not None:
+                update_payload["expected_revision_number"] = expected_revision_number
             return ReportRepository.update(
-                conn, report_id, {"structured_findings": updated_sf}, change_type="EXCLUDE_UNASSIGNED", changed_by=changed_by
+                conn, report_id, update_payload, change_type="EXCLUDE_UNASSIGNED", changed_by=changed_by
             )

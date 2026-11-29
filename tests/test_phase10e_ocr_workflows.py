@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from backend.app.core.config import settings
 from backend.app.main import app
 from backend.app.structuring.calculations import calculate_ankle_brachial_index
 from backend.app.ocr.preprocessing import validate_image_file, preprocess_ultrasound_image
@@ -11,7 +12,7 @@ from backend.app.ocr.engine import ocr_engine
 from backend.app.export.word_service import WordExportService
 from backend.app.export.pdf_service import PDFExportService
 
-FIXTURES_DIR = Path("D:/sovoice/tests/fixtures/ocr")
+FIXTURES_DIR = Path(settings.BASE_DIR) / "tests" / "fixtures" / "ocr"
 
 def test_01_valid_image_upload_and_preprocessing(client):
     """
@@ -409,7 +410,7 @@ def test_11_region_ocr_manual_and_auto_on_multi_pane_images(client):
     from PIL import ImageDraw, ImageFont
 
     # 1. User's GE LOGIQ P9 dark-mode multi-pane printout
-    ge_path = Path(r"D:\sovoice\data\ocr_uploads\320366e2-77aa-4270-9784-d363d8e958e7\doc-ocr-60badda0_image.png")
+    ge_path = Path(settings.BASE_DIR) / "data" / "ocr_uploads" / "320366e2-77aa-4270-9784-d363d8e958e7" / "doc-ocr-60badda0_image.png"
     if ge_path.exists():
         rep_res = client.post("/api/reports", json={"template_id": "usg-abdomen-pelvis-male"})
         assert rep_res.status_code in (200, 201)

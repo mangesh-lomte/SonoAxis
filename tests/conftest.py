@@ -46,18 +46,49 @@ def seed_and_login_test_client(
 def isolated_pytest_database():
     """
     Isolates automated pytest runs from the live production/demo SQLite database
-    (D:/sovoice/data/sonovoice.db) so running tests never pollutes demonstration records.
+    (settings.DATABASE_PATH) and writable runtime directories so running tests
+    never pollutes demonstration records or storage folders.
     """
-    orig_db_path = settings.DATABASE_PATH
+    orig_paths = {
+        "DATABASE_PATH": settings.DATABASE_PATH,
+        "DATA_DIR": settings.DATA_DIR,
+        "CONFIG_DIR": settings.CONFIG_DIR,
+        "AUDIO_DIR": settings.AUDIO_DIR,
+        "OCR_UPLOAD_DIR": settings.OCR_UPLOAD_DIR,
+        "BACKUP_DIR": settings.BACKUP_DIR,
+        "EXPORT_DIR": settings.EXPORT_DIR,
+        "AUTH_SECRET_FILE": settings.AUTH_SECRET_FILE,
+        "TEMPLATE_UPLOADS_DIR": settings.TEMPLATE_UPLOADS_DIR,
+    }
     temp_dir = tempfile.mkdtemp(prefix="sonoaxis_pytest_")
     test_db_path = os.path.join(temp_dir, "pytest_sonovoice.db")
 
+    settings.DATA_DIR = temp_dir
+    settings.CONFIG_DIR = os.path.join(temp_dir, "config")
+    settings.AUDIO_DIR = os.path.join(temp_dir, "audio")
+    settings.OCR_UPLOAD_DIR = os.path.join(temp_dir, "ocr_uploads")
+    settings.BACKUP_DIR = os.path.join(temp_dir, "backups")
+    settings.EXPORT_DIR = os.path.join(temp_dir, "exports")
+    settings.AUTH_SECRET_FILE = os.path.join(settings.CONFIG_DIR, "auth_secret.key")
+    settings.TEMPLATE_UPLOADS_DIR = os.path.join(temp_dir, "uploads_templates")
     settings.DATABASE_PATH = test_db_path
+
+    for d in (
+        settings.CONFIG_DIR,
+        settings.AUDIO_DIR,
+        settings.OCR_UPLOAD_DIR,
+        settings.BACKUP_DIR,
+        settings.EXPORT_DIR,
+        settings.TEMPLATE_UPLOADS_DIR,
+    ):
+        os.makedirs(d, exist_ok=True)
+
     init_db(test_db_path)
 
     yield test_db_path
 
-    settings.DATABASE_PATH = orig_db_path
+    for attr, orig_val in orig_paths.items():
+        setattr(settings, attr, orig_val)
     try:
         shutil.rmtree(temp_dir, ignore_errors=True)
     except Exception:

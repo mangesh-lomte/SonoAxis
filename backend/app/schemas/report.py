@@ -59,3 +59,12 @@ class ReportResponse(BaseModel):
 class ReportReviewRequest(BaseModel):
     reviewed_by: str = Field(..., min_length=1, description="Clinician / Radiologist name performing review")
     acknowledge_unresolved: bool = Field(False, description="Explicit confirmation if unresolved unassigned findings remain")
+    expected_revision_number: Optional[int] = Field(
+        None, description="Current revision number for optimistic concurrency lock"
+    )
+
+
+class ReportConcurrencyRequest(BaseModel):
+    expected_revision_number: Optional[int] = Field(
+        None, description="Current revision number for optimistic concurrency lock"
+    )

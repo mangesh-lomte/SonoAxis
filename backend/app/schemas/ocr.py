@@ -86,3 +86,6 @@ class OCRConfirmationItem(BaseModel):
 class OCRConfirmRequest(BaseModel):
     source_document_id: str
     items: List[OCRConfirmationItem]
+    expected_revision_number: Optional[int] = Field(
+        None, description="Current revision number for optimistic concurrency lock"
+    )

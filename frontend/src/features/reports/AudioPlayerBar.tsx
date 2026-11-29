@@ -1,12 +1,20 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Play, Pause, FastForward } from 'lucide-react';
 
+export interface SeekRequest {
+  time: number;
+  audioId?: string | null;
+  nonce: number;
+}
+
 interface AudioPlayerBarProps {
   audioUrl?: string | null;
   audioId?: string | null;
   recordings?: Array<{ id: string; duration_seconds?: number; filename?: string; recorded_at?: string }>;
+  onSelectAudioId?: (audioId: string) => void;
   onTimeUpdate?: (currentTime: number) => void;
   seekTime?: number | null;
+  seekRequest?: SeekRequest | null;
   onSeekHandled?: () => void;
 }
 
@@ -14,11 +22,14 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   audioUrl,
   audioId,
   recordings = [],
+  onSelectAudioId,
   onTimeUpdate,
   seekTime,
+  seekRequest,
   onSeekHandled,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const pendingPlayRef = useRef<{ time: number; src: string } | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
@@ -32,19 +43,35 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   useEffect(() => {
     if (audioId) {
       setSelectedAudioId(audioId);
-    } else if (recordings.length > 0 && !selectedAudioId) {
+    } else if (recordings.length > 0 && (!selectedAudioId || !recordings.some((r) => r.id === selectedAudioId))) {
       setSelectedAudioId(recordings[recordings.length - 1].id);
     }
   }, [audioId, recordings]);
 
-  // Handle external seek requests (e.g. clicking on finding timestamp badge)
   useEffect(() => {
-    if (seekTime !== null && seekTime !== undefined && audioRef.current) {
-      audioRef.current.currentTime = seekTime;
-      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
-      if (onSeekHandled) onSeekHandled();
+    const req = seekRequest ?? (seekTime !== null && seekTime !== undefined ? { time: seekTime, audioId: selectedAudioId, nonce: 0 } : null);
+    if (!req) return;
+
+    const targetAudioId = req.audioId ?? selectedAudioId;
+    const targetSrc = targetAudioId ? `/api/audio/${targetAudioId}` : (audioUrl || '');
+    if (!targetSrc) return;
+
+    if (targetAudioId && targetAudioId !== selectedAudioId) {
+      pendingPlayRef.current = { time: req.time, src: targetSrc };
+      setSelectedAudioId(targetAudioId);
+      onSelectAudioId?.(targetAudioId);
+      return;
     }
-  }, [seekTime]);
+
+    if (audioRef.current && audioRef.current.readyState >= 1) {
+      pendingPlayRef.current = null;
+      audioRef.current.currentTime = req.time;
+      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      onSeekHandled?.();
+    } else {
+      pendingPlayRef.current = { time: req.time, src: targetSrc };
+    }
+  }, [seekRequest, seekTime]);
 
   const togglePlay = () => {
     if (!audioRef.current) return;
@@ -69,6 +96,16 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   const handleLoadedMetadata = () => {
     if (audioRef.current) {
       setDuration(audioRef.current.duration || 0);
+    }
+  };
+
+  const handleCanPlay = () => {
+    const pending = pendingPlayRef.current;
+    if (pending && pending.src === activeSrc && audioRef.current) {
+      pendingPlayRef.current = null;
+      audioRef.current.currentTime = pending.time;
+      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      onSeekHandled?.();
     }
   };
 
@@ -107,6 +144,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         src={activeSrc}
         onTimeUpdate={handleTimeUpdate}
         onLoadedMetadata={handleLoadedMetadata}
+        onCanPlay={handleCanPlay}
         onEnded={() => setIsPlaying(false)}
         preload="metadata"
       />
@@ -116,7 +154,10 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         <select
           value={selectedAudioId || ''}
           onChange={(e) => {
+            pendingPlayRef.current = null;
             setSelectedAudioId(e.target.value);
+            onSelectAudioId?.(e.target.value);
+            setCurrentTime(0);
             setIsPlaying(false);
           }}
           className="bg-slate-900 text-xs text-slate-200 border border-slate-700/80 rounded-md px-2 py-1 focus:ring-1 focus:ring-teal-500 focus:outline-none"

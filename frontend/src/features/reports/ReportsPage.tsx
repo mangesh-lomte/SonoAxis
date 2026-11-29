@@ -11,11 +11,12 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { api } from '../../services/api';
-import type { ReportListItem } from '../../types';
+import type { ReportListItem, TemplateDef } from '../../types';
 
 export const ReportsPage: React.FC = () => {
   const navigate = useNavigate();
   const [reports, setReports] = useState<ReportListItem[]>([]);
+  const [templates, setTemplates] = useState<TemplateDef[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,6 +44,12 @@ export const ReportsPage: React.FC = () => {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    api.getTemplatesList().then(setTemplates).catch((err) => {
+      console.error('Failed to load templates filter', err);
+    });
+  }, []);
 
   useEffect(() => {
     loadReports();
@@ -126,8 +133,11 @@ export const ReportsPage: React.FC = () => {
               className="px-2.5 py-1 border border-slate-200 rounded-md text-xs text-slate-800 bg-white focus:outline-none focus:border-teal-500"
             >
               <option value="">All Templates</option>
-              <option value="usg-abdomen-pelvis-male">Male Abdomen & Pelvis</option>
-              <option value="usg-abdomen-pelvis-female">Female Abdomen & Pelvis</option>
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
             </select>
           </div>
         </div>

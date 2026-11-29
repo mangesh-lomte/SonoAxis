@@ -1,9 +1,10 @@
 import os
 import pytest
+from backend.app.core.config import settings
 from backend.app.services.speech_service import SpeechRecognitionService
 from backend.app.structuring.engine import structuring_engine
 
-fixtures_dir = os.path.abspath("D:/sovoice/tests/fixtures")
+fixtures_dir = os.path.join(settings.BASE_DIR, "tests", "fixtures")
 
 @pytest.fixture(scope="session")
 def speech_service():

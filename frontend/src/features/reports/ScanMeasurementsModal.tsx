@@ -29,6 +29,7 @@ import { api } from '../../services/api';
 
 interface ScanMeasurementsModalProps {
   reportId: string;
+  expectedRevisionNumber?: number;
   isOpen: boolean;
   onClose: () => void;
   onMeasurementsConfirmed: () => void;
@@ -67,12 +68,21 @@ const mapCandidateOptionValue = (cand: OCRCandidateMeasurement, fields: OCRAssig
 
 export const ScanMeasurementsModal: React.FC<ScanMeasurementsModalProps> = ({
   reportId,
+  expectedRevisionNumber,
   isOpen,
   onClose,
   onMeasurementsConfirmed,
 }) => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl && previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
   const [rotateDegrees, setRotateDegrees] = useState<number>(0);
   const [ocrMode, setOcrMode] = useState<'auto' | 'region' | 'full'>('auto');
   const [manualCrop, setManualCrop] = useState<RectPx | null>(null);
@@ -355,13 +365,18 @@ export const ScanMeasurementsModal: React.FC<ScanMeasurementsModalProps> = ({
       const payload: OCRConfirmRequest = {
         source_document_id: ocrResponse.source_document_id,
         items,
+        expected_revision_number: expectedRevisionNumber,
       };
 
       await api.confirmOCRMeasurements(reportId, payload);
       onMeasurementsConfirmed();
       onClose();
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to save confirmed measurements.');
+      if (err?.status === 409) {
+        setErrorMessage('Concurrency conflict: the report was modified elsewhere. Close and reload the workspace before confirming OCR values.');
+      } else {
+        setErrorMessage(err.message || 'Failed to save confirmed measurements.');
+      }
     } finally {
       setIsSubmitting(false);
     }

@@ -16,7 +16,7 @@ from backend.app.services.patient_service import PatientService
 from backend.app.services.report_service import ReportService
 
 
-OCR_FIXTURE = Path("D:/sovoice/tests/fixtures/ocr/test_a_abdomen.png")
+OCR_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ocr" / "test_a_abdomen.png"
 
 
 def _seed_pair(db_path: str):
@@ -396,7 +396,7 @@ def test_phase10h2_radiologist_custom_template_permissions_and_workflow(tmp_path
     """
     from backend.app.core.config import settings
 
-    fictional_docx = Path("D:/sovoice/references/fictional_templates/carotid-doppler-test.docx")
+    fictional_docx = Path(settings.REFERENCES_DIR) / "fictional_templates" / "carotid-doppler-test.docx"
     assert fictional_docx.exists()
     docx_bytes = fictional_docx.read_bytes()
 

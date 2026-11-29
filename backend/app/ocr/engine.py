@@ -9,6 +9,7 @@ from PIL import Image, ImageEnhance, ImageOps
 import numpy as np
 
 import pytesseract
+from backend.app.core.config import settings
 from backend.app.schemas.ocr import OCRUploadResponse, OCRRegionBox
 from backend.app.ocr.preprocessing import (
     validate_image_file,
@@ -21,7 +22,7 @@ from backend.app.ocr.extractor import (
     get_assignable_target_fields,
 )
 
-OCR_STORAGE_DIR = Path("D:/sovoice/data/ocr_uploads")
+OCR_STORAGE_DIR = Path(settings.OCR_UPLOAD_DIR)
 OCR_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
 TESSERACT_CANDIDATE_PATHS = [
@@ -402,7 +403,7 @@ class UltrasoundOCREngine:
         rot_img = raw_img.rotate(-rotate_degrees, expand=True) if rotate_degrees % 360 != 0 else raw_img
         orig_w, orig_h = rot_img.size
 
-        report_dir = OCR_STORAGE_DIR / report_id
+        report_dir = Path(settings.OCR_UPLOAD_DIR) / report_id
         report_dir.mkdir(parents=True, exist_ok=True)
         source_doc_id = f"doc-ocr-{uuid.uuid4().hex[:8]}"
         safe_filename = f"{source_doc_id}_{filename.replace(' ', '_')}"

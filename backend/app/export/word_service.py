@@ -32,6 +32,9 @@ FORBIDDEN_PLACEHOLDERS = [
     "[REFERRAL DOCTOR]"
 ]
 
+from backend.app.core.config import settings
+
+
 class WordExportService:
     @staticmethod
     def _verify_template_hash(template_path: str):
@@ -70,7 +73,7 @@ class WordExportService:
             candidates.append(os.path.join(references_dir, "sanitized_templates", file_name))
             candidates.append(os.path.join(references_dir, "original_templates", file_name))
             candidates.append(os.path.join(references_dir, file_name))
-            candidates.append(os.path.join("uploads", "templates", file_name))
+            candidates.append(os.path.join(settings.TEMPLATE_UPLOADS_DIR, file_name))
 
         for c in candidates:
             if os.path.exists(c):
@@ -95,7 +98,7 @@ class WordExportService:
         raise FileNotFoundError(f"Reference template for '{template_id}' not found in candidates: {candidates}")
 
     @classmethod
-    def generate_docx(cls, report_data: Dict[str, Any], references_dir: str = "references") -> bytes:
+    def generate_docx(cls, report_data: Dict[str, Any], references_dir: Optional[str] = None) -> bytes:
         """
         Generates a pristine Microsoft Word .docx report adhering strictly to the
         configured institutional or custom DOCX template while replacing sample findings
@@ -106,7 +109,11 @@ class WordExportService:
         template_def = get_template_def(template_id)
         is_female = "female" in template_id.lower()
 
-        template_path = cls._resolve_template_path(template_id, references_dir)
+        resolved_refs_dir = references_dir or settings.REFERENCES_DIR
+        if not os.path.isabs(resolved_refs_dir) and not os.path.isdir(resolved_refs_dir):
+            resolved_refs_dir = settings.REFERENCES_DIR
+
+        template_path = cls._resolve_template_path(template_id, resolved_refs_dir)
 
         # 1. Verify template integrity baseline before loading
         cls._verify_template_hash(template_path)

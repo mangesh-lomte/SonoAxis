@@ -130,7 +130,7 @@ export const api = {
   ) => request<DoctorUser>(`/auth/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
   // Health & Status
-  getHealth: () => request<{ status: string; app_name: string; version: string; database: string }>('/health'),
+  getHealth: () => request<{ status: string; app_name: string; version: string }>('/health'),
   getEngineStatus: () => request<EngineStatus>('/engine/status'),
   getExportsStatus: () => request<ExportStatus>('/exports/status'),
   getDashboardStats: () => request<DashboardStats>('/dashboard/stats'),
@@ -169,61 +169,109 @@ export const api = {
   // Revision & Review Workflow
   getReportRevisions: (id: string) =>
     request<Revision[]>(`/reports/${id}/revisions`),
-  markReportReviewed: (id: string, reviewed_by: string, acknowledge_unresolved = true) =>
+  markReportReviewed: (
+    id: string,
+    reviewed_by: string,
+    acknowledge_unresolved = true,
+    expected_revision_number?: number
+  ) =>
     request<Report>(`/reports/${id}/review`, {
       method: 'POST',
-      body: JSON.stringify({ reviewed_by, acknowledge_unresolved }),
+      body: JSON.stringify({ reviewed_by, acknowledge_unresolved, expected_revision_number }),
     }),
-  revertReportToDraft: (id: string) =>
-    request<Report>(`/reports/${id}/revert-draft`, { method: 'POST' }),
+  revertReportToDraft: (id: string, expected_revision_number?: number) =>
+    request<Report>(`/reports/${id}/revert-draft`, {
+      method: 'POST',
+      ...(expected_revision_number !== undefined
+        ? { body: JSON.stringify({ expected_revision_number }) }
+        : {}),
+    }),
 
   // Audio & Structuring
-  uploadReportAudio: (id: string, file: Blob | File, model_name?: string) => {
+  uploadReportAudio: (
+    id: string,
+    file: Blob | File,
+    model_name?: string,
+    expected_revision_number?: number
+  ) => {
     const fd = new FormData();
     const filename = file instanceof File
       ? file.name
       : (file.type.includes('webm') ? 'dictation.webm' : 'dictation.wav');
     fd.append('file', file, filename);
     if (model_name) fd.append('model_name', model_name);
+    if (expected_revision_number !== undefined) {
+      fd.append('expected_revision_number', String(expected_revision_number));
+    }
     return request<Report>(`/reports/${id}/audio`, { method: 'POST', body: fd });
   },
-  addAdditionalRecording: (id: string, file: Blob | File, model_name?: string) => {
+  addAdditionalRecording: (
+    id: string,
+    file: Blob | File,
+    model_name?: string,
+    expected_revision_number?: number
+  ) => {
     const fd = new FormData();
     const filename = file instanceof File
       ? file.name
       : (file.type.includes('webm') ? 'additional_recording.webm' : 'additional_recording.wav');
     fd.append('file', file, filename);
     if (model_name) fd.append('model_name', model_name);
+    if (expected_revision_number !== undefined) {
+      fd.append('expected_revision_number', String(expected_revision_number));
+    }
     return request<Report>(`/reports/${id}/recordings`, { method: 'POST', body: fd });
   },
   getReportRecordings: (id: string) =>
     request<any[]>(`/reports/${id}/recordings`),
   getPresets: (category?: string) =>
     request<Record<string, any>>(`/structuring/presets${category ? `?category=${category}` : ''}`),
-  applySectionPreset: (id: string, section_key: string, preset_name?: string) =>
+  applySectionPreset: (
+    id: string,
+    section_key: string,
+    preset_name?: string,
+    expected_revision_number?: number
+  ) =>
     request<Report>(`/reports/${id}/apply-preset`, {
       method: 'POST',
-      body: JSON.stringify({ section_key, preset_name }),
+      body: JSON.stringify({ section_key, preset_name, expected_revision_number }),
     }),
-  removeSectionPreset: (id: string, section_key: string) =>
+  removeSectionPreset: (id: string, section_key: string, expected_revision_number?: number) =>
     request<Report>(`/reports/${id}/remove-preset`, {
       method: 'POST',
-      body: JSON.stringify({ section_key }),
+      body: JSON.stringify({ section_key, expected_revision_number }),
     }),
   getReportChecklist: (id: string) =>
     request<{ report_id: string; category: string; items: any[] }>(`/structuring/checklist/${id}`),
-  recalculateReport: (id: string) =>
-    request<Report>(`/reports/${id}/recalculate`, { method: 'POST' }),
-  structureReport: (id: string, transcript_text: string, force_regenerate = false, transcript_source?: string) =>
+  recalculateReport: (id: string, expected_revision_number?: number) =>
+    request<Report>(`/reports/${id}/recalculate`, {
+      method: 'POST',
+      ...(expected_revision_number !== undefined
+        ? { body: JSON.stringify({ expected_revision_number }) }
+        : {}),
+    }),
+  structureReport: (
+    id: string,
+    transcript_text: string,
+    force_regenerate = false,
+    transcript_source?: string,
+    expected_revision_number?: number
+  ) =>
     request<Report>(`/reports/${id}/structure`, {
       method: 'POST',
-      body: JSON.stringify({ transcript_text, force_regenerate, transcript_source }),
+      body: JSON.stringify({
+        transcript_text,
+        force_regenerate,
+        transcript_source,
+        expected_revision_number,
+      }),
     }),
   assignReportUnassignedFinding: (
     reportId: string,
     unassigned_id: string,
     target_organ_key: string,
-    custom_text?: string
+    custom_text?: string,
+    expected_revision_number?: number
   ) =>
     request<Report>(`/reports/${reportId}/assign-unassigned`, {
       method: 'POST',
@@ -231,18 +279,21 @@ export const api = {
         unassigned_id,
         target_organ_key,
         custom_text: custom_text || null,
+        expected_revision_number,
       }),
     }),
   excludeReportUnassignedFinding: (
     reportId: string,
     unassigned_id: string,
-    exclusion_reason: string
+    exclusion_reason: string,
+    expected_revision_number?: number
   ) =>
     request<Report>(`/reports/${reportId}/exclude-unassigned`, {
       method: 'POST',
       body: JSON.stringify({
         unassigned_id,
         exclusion_reason,
+        expected_revision_number,
       }),
     }),
   assignUnassignedFinding: (

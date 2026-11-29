@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Cpu,
   Database,
@@ -17,7 +18,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import type { EngineStatus, ExportStatus, DoctorUser, DoctorRole } from '../../types';
 
 export const SettingsPage: React.FC = () => {
-  const { user, refreshUser } = useAuth();
+  const navigate = useNavigate();
+  const { user, refreshUser, logout } = useAuth();
   const isAdmin = user?.role === 'Administrator';
 
   const [engineStatus, setEngineStatus] = useState<EngineStatus | null>(null);
@@ -85,8 +87,9 @@ export const SettingsPage: React.FC = () => {
       } else {
         setBackups([]);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load settings', err);
+      setMessage({ text: err?.message || 'Failed to load system settings.', type: 'error' });
     }
   };
 
@@ -116,7 +119,11 @@ export const SettingsPage: React.FC = () => {
       setMessage(null);
       await api.changePassword(pwForm.current_password, pwForm.new_password);
       setPwForm({ current_password: '', new_password: '' });
-      setMessage({ text: 'Password updated successfully.', type: 'success' });
+      await logout();
+      navigate('/login', {
+        replace: true,
+        state: { notice: 'Password updated. Please sign in with your new password.' },
+      });
     } catch (err: any) {
       setMessage({ text: err.message || 'Password change failed.', type: 'error' });
     } finally {
@@ -179,7 +186,8 @@ export const SettingsPage: React.FC = () => {
       setBackupLoading(true);
       setMessage(null);
       const res = await api.createBackup();
-      setMessage({ text: `Database backup created: ${res.filename}`, type: 'success' });
+      const createdName = res.backup_filename || res.filename || 'backup created';
+      setMessage({ text: `Database backup created: ${createdName}`, type: 'success' });
       await loadSettingsData();
     } catch (err: any) {
       setMessage({ text: `Backup failed: ${err.message}`, type: 'error' });
@@ -322,11 +330,11 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
             <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-slate-500">New Password (min 6 chars)</label>
+              <label className="text-[10px] font-bold uppercase text-slate-500">New Password (min 8 chars)</label>
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={8}
                 value={pwForm.new_password}
                 onChange={e => setPwForm({ ...pwForm, new_password: e.target.value })}
                 className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-teal-500"
@@ -389,8 +397,8 @@ export const SettingsPage: React.FC = () => {
                 <input
                   type="password"
                   required
-                  minLength={6}
-                  placeholder="Password (min 6 chars)"
+                  minLength={8}
+                  placeholder="Password (min 8 chars)"
                   value={newUserForm.password}
                   onChange={e => setNewUserForm({ ...newUserForm, password: e.target.value })}
                   className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg"
@@ -512,17 +520,33 @@ export const SettingsPage: React.FC = () => {
           <div className="space-y-2.5 text-xs">
             <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100 flex items-center justify-between">
               <span className="font-semibold text-slate-700">Word (.docx) Template Engine</span>
-              <span className="text-emerald-700 font-bold flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-500"></span> Ready
-              </span>
+              {!exportStatus ? (
+                <span className="text-slate-500 font-semibold">Checking...</span>
+              ) : exportStatus.docx_export ? (
+                <span className="text-emerald-700 font-bold flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span> Ready
+                </span>
+              ) : (
+                <span className="text-amber-700 font-bold flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-amber-500"></span> Unavailable
+                </span>
+              )}
             </div>
             <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100 flex items-center justify-between">
               <span className="font-semibold text-slate-700">
                 PDF Export ({exportStatus?.pdf_engine || 'Headless Edge'})
               </span>
-              <span className="text-emerald-700 font-bold flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-500"></span> Ready
-              </span>
+              {!exportStatus ? (
+                <span className="text-slate-500 font-semibold">Checking...</span>
+              ) : exportStatus.pdf_export ? (
+                <span className="text-emerald-700 font-bold flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span> Ready
+                </span>
+              ) : (
+                <span className="text-amber-700 font-bold flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-amber-500"></span> Unavailable
+                </span>
+              )}
             </div>
           </div>
         </div>

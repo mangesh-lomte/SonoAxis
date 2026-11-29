@@ -1,7 +1,7 @@
 import os
 import subprocess
 
-fixtures_dir = os.path.abspath("D:/sovoice/tests/fixtures")
+fixtures_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "fixtures"))
 os.makedirs(fixtures_dir, exist_ok=True)
 
 test_cases = {

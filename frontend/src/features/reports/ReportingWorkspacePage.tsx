@@ -45,7 +45,8 @@ import type {
   IncompetentPerforatorItem,
   PresetItem,
   AnatomicalChecklistItem,
-  ReportSection
+  ReportSection,
+  EngineStatus
 } from '../../types';
 
 const DEFAULT_ARTERIAL_SEGMENTS: { key: string; name: string }[] = [
@@ -92,6 +93,9 @@ export const ReportingWorkspacePage: React.FC = () => {
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animationFrameRef = useRef<any>(null);
+  const addingSecondaryRef = useRef<boolean>(false);
+  const audioObjectUrlRef = useRef<string | null>(null);
+  const seekNonceRef = useRef<number>(0);
 
   // Modals state
   const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
@@ -115,15 +119,39 @@ export const ReportingWorkspacePage: React.FC = () => {
   const [excludeReason, setExcludeReason] = useState<string>('');
 
   // Phase 10D: Audio sync, Multi-recording, Guidance & Presets
-  const [seekTime, setSeekTime] = useState<number | null>(null);
+  const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
+  const [seekRequest, setSeekRequest] = useState<{ time: number; audioId?: string | null; nonce: number } | null>(null);
+  const [engineStatus, setEngineStatus] = useState<EngineStatus | null>(null);
   const [_currentPlaybackTime, setCurrentPlaybackTime] = useState<number>(0);
   const [recoveredDraft, setRecoveredDraft] = useState<AudioDraft | null>(null);
   const [checklist, setChecklist] = useState<AnatomicalChecklistItem[]>([]);
   const [presetsCatalog, setPresetsCatalog] = useState<Record<string, PresetItem>>({});
   const [activePresetModalSection, setActivePresetModalSection] = useState<ReportSection | null>(null);
   const [activeBiometryModalSection, setActiveBiometryModalSection] = useState<ReportSection | null>(null);
-  const [isAddingSecondaryRecording, setIsAddingSecondaryRecording] = useState<boolean>(false);
   const [isScanModalOpen, setIsScanModalOpen] = useState<boolean>(false);
+
+  const replaceAudioObjectUrl = (blob: Blob | File | null) => {
+    if (audioObjectUrlRef.current) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+      audioObjectUrlRef.current = null;
+    }
+    if (blob) {
+      const nextUrl = URL.createObjectURL(blob);
+      audioObjectUrlRef.current = nextUrl;
+      setAudioUrl(nextUrl);
+    } else {
+      setAudioUrl(null);
+    }
+  };
+
+  const handleWorkspaceMutationError = async (err: any, fallbackPrefix: string) => {
+    if (err?.status === 409) {
+      alert('Concurrency Conflict: This report was updated elsewhere. Reloading latest saved revision.');
+      await loadReport();
+      return;
+    }
+    alert(`${fallbackPrefix}: ${err?.message || 'Unexpected error'}`);
+  };
 
   // Load report data & patients & template definition
   const loadReport = async () => {
@@ -132,7 +160,8 @@ export const ReportingWorkspacePage: React.FC = () => {
       setLoading(true);
       setReport(null);
       setTranscript('');
-      setAudioUrl(null);
+      replaceAudioObjectUrl(null);
+      setActiveAudioId(null);
       setShowOriginalTranscript(false);
       setIsDirty(false);
       setError(null);
@@ -142,18 +171,22 @@ export const ReportingWorkspacePage: React.FC = () => {
         setIsRecording(false);
       }
 
-      const [rep, pts] = await Promise.all([
+      const [rep, pts, eng] = await Promise.all([
         api.getReport(id),
-        api.getPatients()
+        api.getPatients(),
+        api.getEngineStatus().catch(() => null),
       ]);
       setReport(rep);
       setPatients(pts);
+      if (eng) setEngineStatus(eng);
       setTranscript(rep.edited_transcript || rep.original_transcript || '');
       const recs = rep.recordings || [];
       if (recs.length > 0) {
+        setActiveAudioId(recs[recs.length - 1].id);
         const lastFname = (recs[recs.length - 1]?.filename || '').toLowerCase();
         setTranscriptSource(lastFname.includes('dictation') || lastFname.includes('recording') ? 'recorded_voice' : 'uploaded_audio');
       } else {
+        setActiveAudioId(null);
         setTranscriptSource('typed_transcript');
       }
 
@@ -200,11 +233,16 @@ export const ReportingWorkspacePage: React.FC = () => {
       if (mediaRecorderRef.current && isRecording) {
         mediaRecorderRef.current.stop();
       }
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+        audioObjectUrlRef.current = null;
+      }
     };
   }, [id]);
 
   // Audio Recording with MediaRecorder & Web Audio Analyser
-  const startRecording = async () => {
+  const startRecording = async (isSecondary = false) => {
+    addingSecondaryRef.current = isSecondary;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -260,10 +298,11 @@ export const ReportingWorkspacePage: React.FC = () => {
 
         const activeMime = mediaRecorderRef.current?.mimeType || 'audio/webm';
         const blob = new Blob(audioChunksRef.current, { type: activeMime });
-        const url = URL.createObjectURL(blob);
-        setAudioUrl(url);
+        replaceAudioObjectUrl(blob);
 
-        if (isAddingSecondaryRecording) {
+        const isSecondaryCapture = addingSecondaryRef.current;
+        addingSecondaryRef.current = false;
+        if (isSecondaryCapture) {
           await uploadAdditionalRecording(blob);
         } else {
           await uploadAndTranscribeAudio(blob);
@@ -283,6 +322,7 @@ export const ReportingWorkspacePage: React.FC = () => {
         setRecordDuration((prev) => prev + 1);
       }, 1000);
     } catch (err: any) {
+      addingSecondaryRef.current = false;
       alert(`Microphone access error: ${err.message}. Please allow microphone permissions in your browser.`);
     }
   };
@@ -309,15 +349,25 @@ export const ReportingWorkspacePage: React.FC = () => {
     if (!id) return;
     try {
       setTranscribing(true);
-      const updatedRep = await api.uploadReportAudio(id, blob, 'small.en');
+      const updatedRep = await api.uploadReportAudio(
+        id,
+        blob,
+        engineStatus?.active_model || undefined,
+        report?.revision_number
+      );
       setReport(updatedRep);
+      const recs = updatedRep.recordings || [];
+      if (recs.length > 0) {
+        setActiveAudioId(recs[recs.length - 1].id);
+        replaceAudioObjectUrl(null);
+      }
       setTranscript(updatedRep.edited_transcript || updatedRep.original_transcript || '');
       setTranscriptSource(srcMode);
       setIsDirty(true);
       if (id) await recordingRecovery.clearDraft(id);
       setRecoveredDraft(null);
     } catch (err: any) {
-      alert(`Transcription error: ${err.message}`);
+      await handleWorkspaceMutationError(err, 'Transcription error');
     } finally {
       setTranscribing(false);
     }
@@ -327,8 +377,18 @@ export const ReportingWorkspacePage: React.FC = () => {
     if (!id) return;
     try {
       setTranscribing(true);
-      const updatedRep = await api.addAdditionalRecording(id, blob, 'small.en');
+      const updatedRep = await api.addAdditionalRecording(
+        id,
+        blob,
+        engineStatus?.active_model || undefined,
+        report?.revision_number
+      );
       setReport(updatedRep);
+      const recs = updatedRep.recordings || [];
+      if (recs.length > 0) {
+        setActiveAudioId(recs[recs.length - 1].id);
+        replaceAudioObjectUrl(null);
+      }
       setTranscript(updatedRep.edited_transcript || updatedRep.original_transcript || '');
       setTranscriptSource('recorded_voice');
       setIsDirty(false);
@@ -338,18 +398,19 @@ export const ReportingWorkspacePage: React.FC = () => {
         await refreshChecklist();
       }
     } catch (err: any) {
-      alert(`Secondary recording error: ${err.message}`);
+      await handleWorkspaceMutationError(err, 'Secondary recording error');
     } finally {
       setTranscribing(false);
-      setIsAddingSecondaryRecording(false);
+      addingSecondaryRef.current = false;
     }
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !id) return;
-    setAudioUrl(URL.createObjectURL(file));
-    if (isAddingSecondaryRecording) {
+    replaceAudioObjectUrl(file);
+    e.target.value = '';
+    if (addingSecondaryRef.current) {
       await uploadAdditionalRecording(file);
     } else {
       await uploadAndTranscribeAudio(file, 'uploaded_audio');
@@ -358,7 +419,7 @@ export const ReportingWorkspacePage: React.FC = () => {
 
   const handleRestoreDraft = async () => {
     if (!recoveredDraft) return;
-    setAudioUrl(URL.createObjectURL(recoveredDraft.blob));
+    replaceAudioObjectUrl(recoveredDraft.blob);
     await uploadAndTranscribeAudio(recoveredDraft.blob);
   };
 
@@ -371,38 +432,38 @@ export const ReportingWorkspacePage: React.FC = () => {
   const handleApplyPreset = async (sectionKey: string, presetName: string) => {
     if (!id) return;
     try {
-      const updated = await api.applySectionPreset(id, sectionKey, presetName);
+      const updated = await api.applySectionPreset(id, sectionKey, presetName, report?.revision_number);
       setReport(updated);
       setIsDirty(false);
       const chk = await api.getReportChecklist(id);
       if (chk && chk.items) setChecklist(chk.items);
     } catch (err: any) {
-      alert(`Failed to apply preset: ${err.message}`);
+      await handleWorkspaceMutationError(err, 'Failed to apply preset');
     }
   };
 
   const handleRemovePreset = async (sectionKey: string) => {
     if (!id) return;
     try {
-      const updated = await api.removeSectionPreset(id, sectionKey);
+      const updated = await api.removeSectionPreset(id, sectionKey, report?.revision_number);
       setReport(updated);
       setIsDirty(false);
       const chk = await api.getReportChecklist(id);
       if (chk && chk.items) setChecklist(chk.items);
     } catch (err: any) {
-      alert(`Failed to remove preset: ${err.message}`);
+      await handleWorkspaceMutationError(err, 'Failed to remove preset');
     }
   };
 
   const handleRecalculateBiometry = async () => {
     if (!id) return;
     try {
-      const updated = await api.recalculateReport(id);
+      const updated = await api.recalculateReport(id, report?.revision_number);
       setReport(updated);
       setIsDirty(false);
       await refreshChecklist();
     } catch (err: any) {
-      alert(`Recalculation error: ${err.message}`);
+      await handleWorkspaceMutationError(err, 'Recalculation error');
     }
   };
 
@@ -432,12 +493,18 @@ export const ReportingWorkspacePage: React.FC = () => {
 
     try {
       setStructuring(true);
-      const updated = await api.structureReport(id, transcript, true, transcriptSource);
+      const updated = await api.structureReport(
+        id,
+        transcript,
+        true,
+        transcriptSource,
+        report?.revision_number
+      );
       setReport(updated);
       setIsDirty(false);
       await refreshChecklist();
     } catch (err: any) {
-      alert(`Structuring failed: ${err.message}`);
+      await handleWorkspaceMutationError(err, 'Structuring failed');
     } finally {
       setStructuring(false);
     }
@@ -733,8 +800,8 @@ export const ReportingWorkspacePage: React.FC = () => {
   };
 
   // Save report
-  const handleSave = async () => {
-    if (!report || !id) return;
+  const handleSave = async (): Promise<Report | null> => {
+    if (!report || !id) return null;
     try {
       setSaving(true);
       const payload = {
@@ -749,13 +816,10 @@ export const ReportingWorkspacePage: React.FC = () => {
       setReport(updated);
       setIsDirty(false);
       await refreshChecklist();
+      return updated;
     } catch (err: any) {
-      if (err.status === 409) {
-        alert('Concurrency Conflict: This report was updated elsewhere. Reloading latest saved revision.');
-        await loadReport();
-      } else {
-        alert(`Failed to save report: ${err.message}`);
-      }
+      await handleWorkspaceMutationError(err, 'Failed to save report');
+      return null;
     } finally {
       setSaving(false);
     }
@@ -764,16 +828,23 @@ export const ReportingWorkspacePage: React.FC = () => {
   // Review Workflow
   const handleMarkReviewed = async () => {
     if (!report || !id) return;
+    let latestReport: Report | null = report;
     if (isDirty) {
-      await handleSave();
+      latestReport = await handleSave();
+      if (!latestReport) return;
     }
     try {
-      const updated = await api.markReportReviewed(id, reviewerName, false);
+      const updated = await api.markReportReviewed(
+        id,
+        reviewerName,
+        false,
+        latestReport.revision_number
+      );
       setReport(updated);
       setIsReviewModalOpen(false);
       setIsDirty(false);
     } catch (err: any) {
-      alert(`Review sign-off failed: ${err.message}`);
+      await handleWorkspaceMutationError(err, 'Review sign-off failed');
     }
   };
 
@@ -781,11 +852,11 @@ export const ReportingWorkspacePage: React.FC = () => {
     if (!report || !id) return;
     if (!confirm('Revert this clinically verified report back to DRAFT?')) return;
     try {
-      const updated = await api.revertReportToDraft(id);
+      const updated = await api.revertReportToDraft(id, report.revision_number);
       setReport(updated);
       setIsDirty(false);
     } catch (err: any) {
-      alert(`Revert failed: ${err.message}`);
+      await handleWorkspaceMutationError(err, 'Revert failed');
     }
   };
 
@@ -795,16 +866,28 @@ export const ReportingWorkspacePage: React.FC = () => {
     setAssignError(null);
     setAssigningId(unassignedId);
     try {
+      let latestReport: Report | null = report;
       if (isDirty) {
-        await handleSave();
+        latestReport = await handleSave();
+        if (!latestReport) return;
       }
-      const updatedReport = await api.assignReportUnassignedFinding(id, unassignedId, targetKey);
+      const updatedReport = await api.assignReportUnassignedFinding(
+        id,
+        unassignedId,
+        targetKey,
+        undefined,
+        latestReport.revision_number
+      );
       setReport(updatedReport);
       setIsDirty(false);
       await refreshChecklist();
     } catch (err: any) {
-      const msg = typeof err?.message === 'string' ? err.message : 'Unable to assign clinical finding.';
-      setAssignError(`Assignment failed: ${msg}`);
+      if (err?.status === 409) {
+        await handleWorkspaceMutationError(err, 'Assignment failed');
+      } else {
+        const msg = typeof err?.message === 'string' ? err.message : 'Unable to assign clinical finding.';
+        setAssignError(`Assignment failed: ${msg}`);
+      }
     } finally {
       setAssigningId(null);
     }
@@ -820,18 +903,29 @@ export const ReportingWorkspacePage: React.FC = () => {
     setAssignError(null);
     setAssigningId(unassignedId);
     try {
+      let latestReport: Report | null = report;
       if (isDirty) {
-        await handleSave();
+        latestReport = await handleSave();
+        if (!latestReport) return;
       }
-      const updatedReport = await api.excludeReportUnassignedFinding(id, unassignedId, reason);
+      const updatedReport = await api.excludeReportUnassignedFinding(
+        id,
+        unassignedId,
+        reason,
+        latestReport.revision_number
+      );
       setReport(updatedReport);
       setIsDirty(false);
       setExcludingId(null);
       setExcludeReason('');
       await refreshChecklist();
     } catch (err: any) {
-      const msg = typeof err?.message === 'string' ? err.message : 'Unable to exclude clinical finding.';
-      setAssignError(`Exclusion failed: ${msg}`);
+      if (err?.status === 409) {
+        await handleWorkspaceMutationError(err, 'Exclusion failed');
+      } else {
+        const msg = typeof err?.message === 'string' ? err.message : 'Unable to exclude clinical finding.';
+        setAssignError(`Exclusion failed: ${msg}`);
+      }
     } finally {
       setAssigningId(null);
     }
@@ -855,11 +949,27 @@ export const ReportingWorkspacePage: React.FC = () => {
   };
 
   // Protocol determination
+  const ARTERIAL_TABLE_TYPES = new Set([
+    'arterial_3col_table',
+    'arterial_5col_table',
+    'arterial_3col_tabs',
+    'arterial_5col_tabs',
+    'three_col_unilateral',
+    'five_col_bilateral',
+  ]);
   const category = templateDef?.category || report?.category || 'abdomen_pelvis';
   const isVascular = category !== 'abdomen_pelvis';
-  const isArterial = category === 'arterial_doppler' || category === 'arteriovenous_doppler' || templateDef?.table_type !== 'none';
+  const isArterial =
+    category === 'arterial_doppler' ||
+    category === 'arteriovenous_doppler' ||
+    (!!templateDef?.table_type && ARTERIAL_TABLE_TYPES.has(templateDef.table_type));
   const isVenous = category === 'venous_doppler' || category === 'arteriovenous_doppler';
-  const isUnilateralArterial = templateDef?.table_type === 'three_col_unilateral' || templateDef?.laterality === 'right' || templateDef?.laterality === 'left';
+  const isUnilateralArterial =
+    templateDef?.table_type === 'three_col_unilateral' ||
+    templateDef?.table_type === 'arterial_3col_table' ||
+    templateDef?.table_type === 'arterial_3col_tabs' ||
+    templateDef?.laterality === 'right' ||
+    templateDef?.laterality === 'left';
 
   // Ensure arterial table initialized with default segments if empty
   const activeArterialTable: ArterialSegmentBiometry[] = useMemo(() => {
@@ -1195,10 +1305,16 @@ export const ReportingWorkspacePage: React.FC = () => {
             {/* Status Box */}
             <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between text-xs">
               <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block animate-pulse"></span>
-                <span className="font-semibold text-slate-800 text-[11px]">Ready (CPU INT8)</span>
+                <span className={`w-2 h-2 rounded-full inline-block ${engineStatus ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`}></span>
+                <span className="font-semibold text-slate-800 text-[11px]">
+                  {engineStatus
+                    ? `Ready (${engineStatus.device.toUpperCase()} ${engineStatus.compute_type.toUpperCase()})`
+                    : 'Checking AI Engine...'}
+                </span>
               </div>
-              <span className="text-[11px] font-mono text-slate-500">Model: small.en</span>
+              <span className="text-[11px] font-mono text-slate-500">
+                Model: {engineStatus?.active_model || engineStatus?.available_models?.[0]?.name || 'Auto'}
+              </span>
             </div>
 
             {/* Dictation Textarea */}
@@ -1259,7 +1375,7 @@ export const ReportingWorkspacePage: React.FC = () => {
                 {!isRecording ? (
                   <button
                     type="button"
-                    onClick={startRecording}
+                    onClick={() => startRecording(false)}
                     className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 font-semibold text-xs rounded-lg shadow-xs transition cursor-pointer"
                   >
                     <Mic className="w-3.5 h-3.5 text-teal-600" />
@@ -1317,11 +1433,12 @@ export const ReportingWorkspacePage: React.FC = () => {
             <div className="space-y-2">
               <AudioPlayerBar
                 audioUrl={audioUrl}
-                audioId={report.recordings && report.recordings.length > 0 ? report.recordings[report.recordings.length - 1].id : null}
+                audioId={activeAudioId || (report.recordings && report.recordings.length > 0 ? report.recordings[report.recordings.length - 1].id : null)}
                 recordings={report.recordings || []}
+                onSelectAudioId={(aid) => setActiveAudioId(aid)}
                 onTimeUpdate={(t) => setCurrentPlaybackTime(t)}
-                seekTime={seekTime}
-                onSeekHandled={() => setSeekTime(null)}
+                seekRequest={seekRequest}
+                onSeekHandled={() => setSeekRequest(null)}
               />
 
               {/* Multi-recording History & Add Button */}
@@ -1334,10 +1451,7 @@ export const ReportingWorkspacePage: React.FC = () => {
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsAddingSecondaryRecording(true);
-                        startRecording();
-                      }}
+                      onClick={() => startRecording(true)}
                       disabled={isRecording}
                       className="text-xs text-teal-600 hover:text-teal-700 font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
@@ -1348,13 +1462,20 @@ export const ReportingWorkspacePage: React.FC = () => {
                     {report.recordings.map((rec, rIdx) => (
                       <div
                         key={rec.id}
-                        className="p-1.5 bg-white border border-slate-200 rounded flex items-center justify-between text-xs"
+                        className={`p-1.5 bg-white border rounded flex items-center justify-between text-xs ${
+                          activeAudioId === rec.id ? 'border-teal-400 ring-1 ring-teal-200' : 'border-slate-200'
+                        }`}
                       >
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => {
-                              setSeekTime(0);
+                              setActiveAudioId(rec.id);
+                              setSeekRequest({
+                                time: 0,
+                                audioId: rec.id,
+                                nonce: ++seekNonceRef.current,
+                              });
                             }}
                             className="p-1 rounded-full bg-teal-50 text-teal-600 hover:bg-teal-100 cursor-pointer"
                             title="Play this take"
@@ -2056,7 +2177,15 @@ export const ReportingWorkspacePage: React.FC = () => {
                             {m.audio_timestamp_start !== undefined && m.audio_timestamp_start !== null && (
                               <button
                                 type="button"
-                                onClick={() => setSeekTime(m.audio_timestamp_start!)}
+                                onClick={() => {
+                                  const targetRec = (m as any).audio_id || activeAudioId;
+                                  if (targetRec) setActiveAudioId(targetRec);
+                                  setSeekRequest({
+                                    time: m.audio_timestamp_start!,
+                                    audioId: targetRec,
+                                    nonce: ++seekNonceRef.current,
+                                  });
+                                }}
                                 className="inline-flex items-center gap-0.5 text-[9px] font-mono font-bold text-teal-700 bg-teal-100 hover:bg-teal-200 px-1 py-0.2 rounded cursor-pointer transition ml-1"
                                 title={`Play audio at ${m.audio_timestamp_start}s`}
                               >
@@ -2305,6 +2434,7 @@ export const ReportingWorkspacePage: React.FC = () => {
       {isScanModalOpen && report && (
         <ScanMeasurementsModal
           reportId={report.id}
+          expectedRevisionNumber={report.revision_number}
           isOpen={isScanModalOpen}
           onClose={() => setIsScanModalOpen(false)}
           onMeasurementsConfirmed={() => {

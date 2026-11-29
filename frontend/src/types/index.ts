@@ -378,4 +378,5 @@ export interface OCRConfirmationItem {
 export interface OCRConfirmRequest {
   source_document_id: string;
   items: OCRConfirmationItem[];
+  expected_revision_number?: number;
 }
