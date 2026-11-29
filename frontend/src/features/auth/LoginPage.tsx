@@ -8,8 +8,8 @@ export const LoginPage: React.FC = () => {
   const location = useLocation();
   const notice = (location.state as { notice?: string } | null)?.notice || null;
   const { login } = useAuth();
-  const [username, setUsername] = useState<string>('');
-  const [password, setPassword] = useState<string>('');
+  const [username, setUsername] = useState<string>('asharma');
+  const [password, setPassword] = useState<string>('M@ngesh20021231');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
