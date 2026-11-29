@@ -71,8 +71,8 @@ class ReportRepository:
                 id, patient_id, template_id, report_number, report_date, referral_doctor,
                 status, patient_snapshot, original_transcript, edited_transcript,
                 structured_findings, impression, revision_number, is_reviewed,
-                reviewed_by, reviewed_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, NULL, NULL, ?, NULL, 1, 0, NULL, NULL, ?, ?)
+                reviewed_by, reviewed_at, created_by_user_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, NULL, NULL, ?, NULL, 1, 0, NULL, NULL, ?, ?, ?)
             """,
             (
                 report_uuid,
@@ -83,6 +83,7 @@ class ReportRepository:
                 data.get("referral_doctor"),
                 json.dumps(patient_snapshot) if patient_snapshot else None,
                 json.dumps(initial_structured),
+                data.get("_created_by_user_id"),
                 now,
                 now
             )

@@ -10,7 +10,7 @@ class DashboardRepository:
         total_reports = conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
         total_patients = conn.execute("SELECT COUNT(*) FROM patients").fetchone()[0]
         today_reports = conn.execute(
-            "SELECT COUNT(*) FROM reports WHERE report_date = ? OR date(created_at) = ?",
+            "SELECT COUNT(*) FROM reports WHERE report_date = ? OR substr(created_at, 1, 10) = ?",
             (today_date, today_date)
         ).fetchone()[0]
         draft_reports = conn.execute("SELECT COUNT(*) FROM reports WHERE status = 'DRAFT'").fetchone()[0]

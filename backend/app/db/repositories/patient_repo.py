@@ -20,8 +20,8 @@ class PatientRepository:
         conn.execute(
             """
             INSERT INTO patients (
-                id, patient_id, full_name, age_years, gender, contact_number, clinical_notes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, patient_id, full_name, age_years, gender, contact_number, clinical_notes, created_by_user_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 patient_uuid,
@@ -31,6 +31,7 @@ class PatientRepository:
                 data.get("gender"),
                 data.get("contact_number"),
                 data.get("clinical_notes"),
+                data.get("_created_by_user_id"),
                 now,
                 now
             )

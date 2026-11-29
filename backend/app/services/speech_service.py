@@ -43,7 +43,7 @@ class SpeechRecognitionService:
                     logger.info(f"CUDA detected: {cuda_count} device(s). Using device=cuda, compute_type={self._active_compute_type}")
                     return
             except Exception as e:
-                logger.warning(f"CUDA check failed ({e}). Falling back to CPU.")
+                logger.warning("CUDA discovery failed (%s); falling back to CPU.", type(e).__name__)
         
         self._active_device = "cpu"
         self._active_compute_type = "int8"
@@ -168,7 +168,7 @@ class SpeechRecognitionService:
             return self._current_model
         except Exception as e:
             if target_device == "cuda":
-                logger.warning(f"Failed to load model on CUDA ({e}). Attempting CPU fallback...")
+                logger.warning("CUDA model load failed (%s); attempting CPU fallback.", type(e).__name__)
                 return self.load_model(target_model, force_device="cpu")
             raise RuntimeError(f"Failed to load local Whisper model '{target_model}': {e}")
 

@@ -33,7 +33,9 @@ def _seed_pair(db_path: str):
         designation="Consultant Radiologist",
         department="Radiology & Ultrasound",
         email=f"{rad_user}@sonoaxis.test",
-        is_demo=True,
+        # Generic auth/RBAC tests require normal Radiologist behavior. Public
+        # demo-account restrictions are covered by Phase 4 regression tests.
+        is_demo=False,
         db_path=db_path,
     )
     AuthService.upsert_account_with_password(

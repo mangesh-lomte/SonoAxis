@@ -1,9 +1,8 @@
 import hmac
 import hashlib
+import os
 import secrets
-import time
 import uuid
-import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
@@ -30,10 +29,6 @@ _PH = PasswordHasher(
     type=Type.ID,  # Argon2id
 )
 
-_rate_lock = threading.Lock()
-_failed_attempts: Dict[str, List[float]] = {}
-
-
 class RateLimitError(Exception):
     pass
 
@@ -44,9 +39,37 @@ def _get_signing_secret() -> bytes:
     if secret_file.is_file():
         data = secret_file.read_bytes().strip()
         if len(data) >= 32:
+            try:
+                os.chmod(secret_file, 0o600)
+            except OSError:
+                pass
             return data
     secret = secrets.token_hex(32).encode("utf-8")
-    secret_file.write_bytes(secret)
+    temp_file = secret_file.with_name(f".{secret_file.name}.{uuid.uuid4().hex}.tmp")
+    descriptor = os.open(str(temp_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(secret)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            # Atomic create-without-overwrite: concurrent workers converge on
+            # the first complete key instead of rotating it during startup.
+            os.link(temp_file, secret_file)
+        except FileExistsError:
+            winner = secret_file.read_bytes().strip()
+            if len(winner) < 32:
+                raise RuntimeError("Authentication signing secret is incomplete.")
+            secret = winner
+        try:
+            os.chmod(secret_file, 0o600)
+        except OSError:
+            pass
+    finally:
+        try:
+            temp_file.unlink()
+        except FileNotFoundError:
+            pass
     return secret
 
 
@@ -70,42 +93,56 @@ def _token_digest(raw_token: str) -> str:
     return hmac.new(secret, raw_token.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def _prune_attempts(key: str, now_ts: float) -> List[float]:
-    cutoff = now_ts - LOGIN_RATE_LIMIT_WINDOW_SECONDS
-    recent = [t for t in _failed_attempts.get(key, []) if t > cutoff]
-    if recent:
-        _failed_attempts[key] = recent
-    else:
-        _failed_attempts.pop(key, None)
-    return recent
+def _rate_key_digest(client_key: str) -> str:
+    # Avoid retaining raw visitor IP/usernames in the throttle table.
+    return hashlib.sha256(client_key.encode("utf-8")).hexdigest()
 
 
-def check_login_rate_limit(client_key: str) -> None:
-    now_ts = time.monotonic()
-    with _rate_lock:
-        recent = _prune_attempts(client_key, now_ts)
-        if len(recent) >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS:
+def check_login_rate_limit(client_key: str, db_path: Optional[str] = None) -> None:
+    key_hash = _rate_key_digest(client_key)
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=LOGIN_RATE_LIMIT_WINDOW_SECONDS)).isoformat()
+    with get_db(db_path) as conn:
+        conn.execute("DELETE FROM login_attempts WHERE attempted_at <= ?", (cutoff,))
+        count = conn.execute(
+            "SELECT COUNT(*) FROM login_attempts WHERE client_key_hash = ? AND attempted_at > ?",
+            (key_hash, cutoff),
+        ).fetchone()[0]
+        if count >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS:
             raise RateLimitError(
                 "Too many failed login attempts. Account sign-in temporarily locked for 5 minutes."
             )
 
 
-def record_login_failure(client_key: str) -> None:
-    now_ts = time.monotonic()
-    with _rate_lock:
-        recent = _prune_attempts(client_key, now_ts)
-        recent.append(now_ts)
-        _failed_attempts[client_key] = recent
+def record_login_failure(client_key: str, db_path: Optional[str] = None) -> None:
+    with get_db(db_path) as conn:
+        conn.execute(
+            "INSERT INTO login_attempts (id, client_key_hash, attempted_at) VALUES (?, ?, ?)",
+            (str(uuid.uuid4()), _rate_key_digest(client_key), datetime.now(timezone.utc).isoformat()),
+        )
 
 
-def clear_login_failures(client_key: str) -> None:
-    with _rate_lock:
-        _failed_attempts.pop(client_key, None)
+def clear_login_failures(client_key: str, db_path: Optional[str] = None) -> None:
+    with get_db(db_path) as conn:
+        conn.execute("DELETE FROM login_attempts WHERE client_key_hash = ?", (_rate_key_digest(client_key),))
 
 
-def reset_rate_limiter_for_tests() -> None:
-    with _rate_lock:
-        _failed_attempts.clear()
+def reset_rate_limiter_for_tests(db_path: Optional[str] = None) -> None:
+    try:
+        with get_db(db_path) as conn:
+            conn.execute("DELETE FROM login_attempts")
+    except Exception:
+        # Some unit tests reset before their isolated schema has been initialized.
+        pass
+
+
+class _LegacyFailedAttemptsProxy:
+    """Compatibility shim for older tests; throttle state remains database-backed."""
+
+    def clear(self) -> None:
+        reset_rate_limiter_for_tests()
+
+
+_failed_attempts = _LegacyFailedAttemptsProxy()
 
 
 def _format_user_row(row) -> Dict[str, Any]:
@@ -141,7 +178,7 @@ class AuthService:
     ) -> Tuple[str, str, Dict[str, Any]]:
         clean_user = username.strip().lower()
         rate_key = f"{client_ip}:{clean_user}"
-        check_login_rate_limit(rate_key)
+        check_login_rate_limit(rate_key, db_path)
 
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
@@ -152,15 +189,20 @@ class AuthService:
                 "SELECT * FROM users WHERE lower(username) = ?",
                 (clean_user,),
             ).fetchone()
-            if not row or not verify_password(password, row["password_hash"]):
-                record_login_failure(rate_key)
-                raise ValueError("Invalid doctor username or password.")
-            if not row["is_active"]:
-                record_login_failure(rate_key)
+        if not row or not verify_password(password, row["password_hash"]):
+            record_login_failure(rate_key, db_path)
+            raise ValueError("Invalid doctor username or password.")
+        if not row["is_active"]:
+            record_login_failure(rate_key, db_path)
+            raise PermissionError("Doctor account is inactive. Contact System Administrator.")
+
+        clear_login_failures(rate_key, db_path)
+        user_id = row["id"]
+        with get_db(db_path) as conn:
+            # Re-check active state inside the session-creation transaction.
+            row = conn.execute("SELECT * FROM users WHERE id = ? AND is_active = 1", (user_id,)).fetchone()
+            if not row:
                 raise PermissionError("Doctor account is inactive. Contact System Administrator.")
-
-            clear_login_failures(rate_key)
-
             raw_token = secrets.token_urlsafe(36)
             csrf_token = secrets.token_urlsafe(32)
             digest = _token_digest(raw_token)
@@ -170,13 +212,13 @@ class AuthService:
                 INSERT INTO user_sessions (id, user_id, token_hash, csrf_token, created_at, expires_at, revoked)
                 VALUES (?, ?, ?, ?, ?, ?, 0)
                 """,
-                (sess_id, row["id"], digest, csrf_token, now_iso, expires_iso),
+                (sess_id, user_id, digest, csrf_token, now_iso, expires_iso),
             )
             conn.execute(
                 "UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?",
-                (now_iso, now_iso, row["id"]),
+                (now_iso, now_iso, user_id),
             )
-            updated = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+            updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return raw_token, csrf_token, _format_user_row(updated)
 
     @staticmethod

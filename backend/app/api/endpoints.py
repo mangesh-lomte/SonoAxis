@@ -25,7 +25,7 @@ from backend.app.schemas.auth import (
 from backend.app.services.speech_service import SpeechRecognitionService
 from backend.app.services.patient_service import PatientService
 from backend.app.services.report_service import ReportService
-from backend.app.services.audio_storage import AudioStorageService
+from backend.app.services.audio_storage import AudioStorageService, validate_audio_payload
 from backend.app.services.backup_service import BackupService
 from backend.app.export.word_service import WordExportService
 from backend.app.export.pdf_service import PDFExportService
@@ -99,7 +99,62 @@ def require_authenticated_session(request: Request) -> Dict[str, Any]:
                 detail="CSRF verification failed.",
             )
 
+    _enforce_role_policy(request, user)
     return user
+
+
+def _enforce_role_policy(request: Request, user: Dict[str, Any]) -> None:
+    """Central fail-closed policy for demo and Administrator accounts."""
+    path = request.url.path.rstrip("/") or "/"
+    method = request.method.upper()
+
+    if user.get("is_demo"):
+        demo_blocked = (
+            path == "/api/auth/change-password"
+            or path.startswith("/api/auth/users")
+            or path.startswith("/api/backups")
+            or (path == "/api/settings" and method != "GET")
+            or method == "DELETE"
+        )
+        if demo_blocked:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This destructive operation is disabled for demo accounts.",
+            )
+        if method in ("POST", "PUT", "PATCH"):
+            parts = [part for part in path.split("/") if part]
+            table = record_id = None
+            if len(parts) >= 3 and parts[1] == "reports":
+                table, record_id = "reports", parts[2]
+            elif len(parts) == 3 and parts[1] == "patients":
+                table, record_id = "patients", parts[2]
+            if table and record_id:
+                with get_db() as conn:
+                    owner = conn.execute(
+                        f'SELECT created_by_user_id FROM "{table}" WHERE id = ?',
+                        (record_id,),
+                    ).fetchone()
+                if not owner or owner["created_by_user_id"] != user.get("id"):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Demo accounts may modify only records created by their own demo account.",
+                    )
+
+    if user.get("role") == "Administrator":
+        administrator_prefixes = (
+            "/api/auth/",
+            "/api/settings",
+            "/api/backups",
+            "/api/templates",
+            "/api/structuring/templates",
+            "/api/engine/",
+            "/api/exports/status",
+        )
+        if not any(path == prefix.rstrip("/") or path.startswith(prefix) for prefix in administrator_prefixes):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Administrator accounts cannot access clinical patient or report content.",
+            )
 
 
 # Backwards-compatible alias names for explicit route dependencies
@@ -136,6 +191,28 @@ AUDIO_MEDIA_TYPES = {
     ".m4a": "audio/mp4",
     ".ogg": "audio/ogg",
 }
+
+
+def _enforce_demo_storage_quota(current_user: Dict[str, Any], incoming_bytes: int = 0) -> None:
+    if not current_user.get("is_demo") or not settings.PUBLIC_DEMO_MODE:
+        return
+    used = 0
+    for root_value in (settings.AUDIO_DIR, settings.OCR_UPLOAD_DIR, settings.TEMPLATE_UPLOADS_DIR):
+        root = Path(root_value)
+        if not root.is_dir():
+            continue
+        for candidate in root.rglob("*"):
+            try:
+                if candidate.is_file():
+                    used += candidate.stat().st_size
+            except OSError:
+                continue
+    quota = settings.DEMO_STORAGE_QUOTA_MB * 1024 * 1024
+    if used + incoming_bytes > quota:
+        raise HTTPException(
+            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+            detail="Public demo storage quota reached; demo data cleanup is required.",
+        )
 
 
 def _raise_report_mutation_http_error(exc: ValueError):
@@ -321,6 +398,7 @@ class HealthResponse(BaseModel):
     app_name: str
     version: str
     database_reachable: bool
+    database_backend: str
     whisper_ready: bool
     tesseract_ready: bool
     pdf_ready: bool
@@ -355,6 +433,7 @@ def get_health():
         app_name=settings.APP_NAME,
         version=settings.VERSION,
         database_reachable=db_ok,
+        database_backend=settings.DATABASE_BACKEND,
         whisper_ready=whisper_ok,
         tesseract_ready=tesseract_ok,
         pdf_ready=pdf_ok,
@@ -386,7 +465,8 @@ def list_models():
 async def transcribe_audio(
     file: UploadFile = File(...),
     model_name: Optional[str] = Form(None),
-    word_timestamps: bool = Form(True)
+    word_timestamps: bool = Form(True),
+    current_user: Dict[str, Any] = Depends(require_authenticated_session),
 ):
     ext = os.path.splitext(file.filename)[1].lower() if file.filename else ""
     if ext not in settings.ALLOWED_EXTENSIONS:
@@ -413,12 +493,37 @@ async def transcribe_audio(
                         detail=f"Audio file exceeds maximum size of {settings.MAX_UPLOAD_SIZE_MB}MB"
                     )
                 buffer.write(chunk)
+    except ValueError as e:
+        try:
+            os.remove(saved_path)
+        except OSError:
+            pass
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         if os.path.exists(saved_path):
             os.remove(saved_path)
         if isinstance(e, HTTPException):
             raise e
-        raise HTTPException(status_code=500, detail=f"Failed to save audio file: {e}")
+        logger.error("Audio persistence failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to save audio file.")
+
+    try:
+        _enforce_demo_storage_quota(current_user)
+    except HTTPException:
+        try:
+            os.remove(saved_path)
+        except OSError:
+            pass
+        raise
+
+    try:
+        validate_audio_payload(Path(saved_path).read_bytes(), file.filename or safe_filename)
+    except ValueError as e:
+        try:
+            os.remove(saved_path)
+        except OSError:
+            pass
+        raise HTTPException(status_code=400, detail=str(e))
 
     try:
         result = speech_service.transcribe(
@@ -429,20 +534,26 @@ async def transcribe_audio(
         result["file_id"] = safe_filename
         return result
     except Exception as e:
-        logger.error(f"Transcription error: {e}")
-        raise HTTPException(status_code=500, detail=f"Transcription failed: {str(e)}")
+        try:
+            os.remove(saved_path)
+        except OSError:
+            pass
+        logger.error("Transcription failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Transcription failed.")
 
 # ================= PATIENT MANAGEMENT =================
 
 @router.post("/patients", response_model=PatientResponse, status_code=status.HTTP_201_CREATED)
-def create_patient(req: PatientCreate):
+def create_patient(req: PatientCreate, current_user: Dict[str, Any] = Depends(require_authenticated_session)):
     try:
-        return PatientService.create_patient(req.model_dump())
+        data = req.model_dump()
+        data["_created_by_user_id"] = current_user["id"]
+        return PatientService.create_patient(data)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
-        logger.error(f"Error creating patient: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to create patient: {e}")
+        logger.error("Patient creation failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to create patient.")
 
 @router.get("/patients", response_model=List[PatientResponse])
 def search_patients(
@@ -498,7 +609,9 @@ def create_report(
     if tpl:
         _authorize_template_access(tpl, current_user)
     try:
-        return ReportService.create_report(req.model_dump(), changed_by=current_user["display_name"])
+        data = req.model_dump()
+        data["_created_by_user_id"] = current_user["id"]
+        return ReportService.create_report(data, changed_by=current_user["display_name"])
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -634,6 +747,7 @@ async def attach_and_transcribe_audio(
         max_bytes=settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
         label="Audio file",
     )
+    _enforce_demo_storage_quota(current_user, len(content))
     filename = file.filename or "audio.wav"
 
     # 3. Save audio file locally
@@ -739,6 +853,7 @@ async def add_additional_recording(
         max_bytes=settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
         label="Audio file",
     )
+    _enforce_demo_storage_quota(current_user, len(content))
     filename = file.filename or "recording.wav"
 
     try:
@@ -974,7 +1089,8 @@ async def upload_machine_printout(
     crop_x1: Optional[int] = Form(None),
     crop_y1: Optional[int] = Form(None),
     crop_x2: Optional[int] = Form(None),
-    crop_y2: Optional[int] = Form(None)
+    crop_y2: Optional[int] = Form(None),
+    current_user: Dict[str, Any] = Depends(require_authenticated_session),
 ):
     rep = ReportService.get_report(report_id)
     if not rep:
@@ -994,6 +1110,7 @@ async def upload_machine_printout(
         label="Image file",
         error_status=status.HTTP_400_BAD_REQUEST,
     )
+    _enforce_demo_storage_quota(current_user, len(content))
     try:
         structured = rep.get("structured_findings") or {}
         existing_sections = structured.get("sections")
@@ -1010,8 +1127,8 @@ async def upload_machine_printout(
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
-        logger.error(f"OCR processing failed: {e}")
-        raise HTTPException(status_code=500, detail=f"OCR extraction failed: {str(e)}")
+        logger.error("OCR processing failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="OCR extraction failed.")
 
 @router.get("/reports/{report_id}/ocr/images/{filename}")
 def get_ocr_image(report_id: str, filename: str):
@@ -1217,8 +1334,8 @@ def export_report_docx(report_id: str):
             headers={"Content-Disposition": f'attachment; filename="{filename}"'}
         )
     except Exception as e:
-        logger.error(f"DOCX export error for report {report_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate Word document: {str(e)}")
+        logger.error("DOCX export failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to generate Word document.")
 
 @router.get("/reports/{report_id}/export/pdf")
 def export_report_pdf(report_id: str):
@@ -1236,8 +1353,8 @@ def export_report_pdf(report_id: str):
             headers={"Content-Disposition": f'attachment; filename="{filename}"'}
         )
     except Exception as e:
-        logger.error(f"PDF export error for report {report_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate PDF document: {str(e)}")
+        logger.error("PDF export failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to generate PDF document.")
 
 # ================= TEMPLATES MANAGEMENT =================
 
@@ -1355,6 +1472,7 @@ async def import_single_template(
             max_bytes=MAX_DOCX_UPLOAD_BYTES,
             label="DOCX template",
         )
+        _enforce_demo_storage_quota(current_user, len(content))
         tpl = TemplateService.import_template(
             file_bytes=content,
             filename=file.filename or "template.docx",
@@ -1368,11 +1486,11 @@ async def import_single_template(
     except HTTPException:
         raise
     except ValueError as e:
-        logger.warning(f"Template import rejected: {e}")
+        logger.warning("Template import rejected (%s).", type(e).__name__)
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.error(f"Template import error: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to import template: {str(e)}")
+        logger.error("Template import failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to import template.")
 
 @router.post("/templates/bulk-import", response_model=List[TemplateResponse], status_code=status.HTTP_201_CREATED)
 async def import_bulk_templates(
@@ -1392,6 +1510,7 @@ async def import_bulk_templates(
                 max_bytes=MAX_DOCX_UPLOAD_BYTES,
                 label="DOCX template",
             )
+            _enforce_demo_storage_quota(current_user, len(content))
             tpl = TemplateService.import_template(
                 file_bytes=content,
                 filename=fname,
@@ -1422,11 +1541,11 @@ async def extract_template_structure(file: UploadFile = File(...)):
     except HTTPException:
         raise
     except ValueError as e:
-        logger.warning(f"Structure extraction rejected: {e}")
+        logger.warning("Template structure extraction rejected (%s).", type(e).__name__)
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.error(f"Structure extraction error: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to extract structure: {str(e)}")
+        logger.error("Template structure extraction failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to extract structure.")
 
 @router.put("/templates/{template_id}", response_model=TemplateResponse)
 def update_template_configuration(
@@ -1443,8 +1562,8 @@ def update_template_configuration(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
-        logger.error(f"Configure error: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to configure template: {str(e)}")
+        logger.error("Template configuration failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to configure template.")
 
 @router.post("/templates/{template_id}/approve", response_model=TemplateResponse)
 def approve_template(
@@ -1466,8 +1585,8 @@ def approve_template(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.error(f"Approval error: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to approve template: {str(e)}")
+        logger.error("Template approval failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to approve template.")
 
 @router.post("/templates/{template_id}/archive", response_model=TemplateResponse)
 def archive_template(
@@ -1483,8 +1602,8 @@ def archive_template(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
-        logger.error(f"Archive error: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to archive template: {str(e)}")
+        logger.error("Template archive failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to archive template.")
 
 @router.post("/templates/{template_id}/version", response_model=TemplateResponse)
 def increment_template_version(
@@ -1500,8 +1619,8 @@ def increment_template_version(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
-        logger.error(f"Versioning error: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to version template: {str(e)}")
+        logger.error("Template versioning failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to version template.")
 
 # ================= TEMPLATES =================
 
@@ -1539,8 +1658,8 @@ def process_structuring(req: StructuringRequest):
         )
         return report
     except Exception as e:
-        logger.error(f"Structuring error: {e}")
-        raise HTTPException(status_code=500, detail=f"Structuring failed: {str(e)}")
+        logger.error("Report structuring failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Structuring failed.")
 
 @router.post("/structuring/assign-unassigned")
 def assign_unassigned_finding(req: ManualAssignmentRequest, report: StructuredReport):
@@ -1609,15 +1728,25 @@ def update_settings(req: AppSettingsUpdateRequest, _: Dict[str, Any] = Depends(r
 
 @router.post("/backups")
 def create_backup(_: Dict[str, Any] = Depends(require_admin_user)):
+    if settings.DATABASE_BACKEND == "postgresql":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="PostgreSQL backups are managed by the private pg_dump operational job.",
+        )
     try:
         res = BackupService.create_backup()
         return res
     except Exception as e:
-        logger.error(f"Backup creation failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Backup creation failed: {e}")
+        logger.error("Backup creation failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Backup creation failed.")
 
 @router.get("/backups")
 def list_backups(_: Dict[str, Any] = Depends(require_admin_user)):
+    if settings.DATABASE_BACKEND == "postgresql":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="PostgreSQL backup inventory is managed by the private operational backup store.",
+        )
     return {"backups": BackupService.list_backups()}
 
 def _resolve_safe_backup_path(filename: str) -> Path:
@@ -1640,6 +1769,11 @@ def test_restore_backup(
     filename: str = Query(..., description="Backup filename to test restore"),
     _: Dict[str, Any] = Depends(require_admin_user),
 ):
+    if settings.DATABASE_BACKEND == "postgresql":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="PostgreSQL restore drills must use an isolated database and pg_restore.",
+        )
     target_path = _resolve_safe_backup_path(filename)
     if not target_path.is_file():
         raise HTTPException(status_code=404, detail="Backup file not found.")
@@ -1650,7 +1784,7 @@ def test_restore_backup(
         res = BackupService.test_restore_to_temp(str(target_path), temp_db_path)
         return res
     except Exception as e:
-        logger.error(f"Test restore failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Restore verification failed: {e}")
+        logger.error("Restore verification failed (%s).", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Restore verification failed.")
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

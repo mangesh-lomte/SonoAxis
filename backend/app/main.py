@@ -1,19 +1,27 @@
 import os
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from backend.app.core.config import settings
 from backend.app.db.schema import init_db
 from backend.app.api.endpoints import public_router as public_api_router, router as api_router
 
+logger = logging.getLogger("sonovoice.api")
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize local SQLite database schema and templates
-    init_db()
+    # SQLite remains self-initializing for workstation compatibility. PostgreSQL
+    # is upgraded explicitly with Alembic before application startup.
+    if settings.DATABASE_BACKEND == "sqlite":
+        init_db()
+    else:
+        from backend.app.db.schema import verify_postgresql_schema
+        verify_postgresql_schema()
     yield
 
 app = FastAPI(
@@ -22,6 +30,14 @@ app = FastAPI(
     description="SonoAxis 100% Local Speech Recognition and Clinical Ultrasound Reporting Suite",
     lifespan=lifespan
 )
+
+
+@app.exception_handler(Exception)
+async def production_safe_unhandled_error(_request, exc: Exception):
+    # Do not echo exception strings: they can contain SQL, paths, request data,
+    # OCR output, or report text. Log only the exception class.
+    logger.error("Unhandled request failure (%s).", type(exc).__name__)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
 # CORS restricted to configured explicit origins (loopback defaults)
 app.add_middleware(

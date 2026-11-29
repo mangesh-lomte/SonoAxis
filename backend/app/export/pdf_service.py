@@ -269,18 +269,17 @@ class PDFExportService:
                     if now - started_at >= timeout_seconds:
                         proc.kill()
                         proc.wait(timeout=2.0)
-                        err_msg = cls._read_text_safe(err_temp_path)
                         logger.error(
-                            f"Edge headless PDF timed out after {timeout_seconds}s "
-                            f"(pdf_exists={os.path.exists(pdf_temp_path)}): {err_msg}"
+                            "Headless PDF renderer timed out after %ss (output_created=%s).",
+                            timeout_seconds,
+                            os.path.exists(pdf_temp_path),
                         )
                         raise subprocess.TimeoutExpired(cmd, timeout_seconds)
 
                     time.sleep(0.05)
 
             if not terminated_after_complete and returncode != 0:
-                err_msg = cls._read_text_safe(err_temp_path)
-                logger.error(f"Headless browser PDF conversion failed (code {returncode}): {err_msg}")
+                logger.error("Headless PDF renderer failed (exit_code=%s).", returncode)
                 raise RuntimeError(f"Headless PDF generation failed with exit code {returncode}")
 
             if not os.path.exists(pdf_temp_path) or os.path.getsize(pdf_temp_path) == 0:

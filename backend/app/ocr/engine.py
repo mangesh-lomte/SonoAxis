@@ -471,7 +471,9 @@ class UltrasoundOCREngine:
         report_dir = Path(settings.OCR_UPLOAD_DIR) / report_id
         report_dir.mkdir(parents=True, exist_ok=True)
         source_doc_id = f"doc-ocr-{uuid.uuid4().hex[:8]}"
-        safe_filename = f"{source_doc_id}_{filename.replace(' ', '_')}"
+        original_name = Path(filename).name
+        sanitized_name = re.sub(r"[^A-Za-z0-9_.-]", "_", original_name)
+        safe_filename = f"{source_doc_id}_{sanitized_name or 'printout.png'}"
         save_path = report_dir / safe_filename
         with open(save_path, "wb") as f:
             f.write(file_bytes)

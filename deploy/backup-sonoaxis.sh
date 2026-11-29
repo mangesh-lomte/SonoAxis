@@ -13,6 +13,10 @@ if [[ -f "${ENV_FILE}" ]]; then
     set +a
 fi
 
+if [[ "${SONOVOICE_DATABASE_BACKEND:-sqlite}" == "postgresql" ]]; then
+    exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/backup-postgresql.sh" "${ENV_FILE}"
+fi
+
 DATA_ROOT="${SONOAXIS_DATA_ROOT:-/var/lib/sonoaxis}"
 DB_PATH="${SONOVOICE_DATABASE_PATH:-${DATA_ROOT}/data/sonovoice.db}"
 BACKUP_DIR="${SONOVOICE_BACKUP_DIR:-${DATA_ROOT}/backups}"

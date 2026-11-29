@@ -18,6 +18,14 @@ class Settings(BaseSettings):
     PORT: int = 8000
     DEBUG: bool = False
 
+    # Database selection. Workstations/tests remain SQLite unless PostgreSQL is
+    # selected explicitly. DATABASE_URL is intentionally optional so no
+    # credentials are needed (or committed) for the default local workflow.
+    DATABASE_BACKEND: Literal["sqlite", "postgresql"] = "sqlite"
+    DATABASE_URL: Optional[str] = None
+    PUBLIC_DEMO_MODE: bool = False
+    DEMO_STORAGE_QUOTA_MB: int = 250
+
     # Base Paths (Configurable, project-relative by default)
     BASE_DIR: str = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     MODELS_DIR: str = os.path.join(BASE_DIR, "models", "whisper")
@@ -90,7 +98,7 @@ class Settings(BaseSettings):
     PROXY_HEADERS: bool = True
     FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 
-    @field_validator("DEBUG", "SECURE_COOKIES", "PROXY_HEADERS", mode="before")
+    @field_validator("DEBUG", "SECURE_COOKIES", "PROXY_HEADERS", "PUBLIC_DEMO_MODE", mode="before")
     @classmethod
     def parse_bool(cls, v: Any) -> bool:
         if isinstance(v, str):
@@ -101,6 +109,24 @@ class Settings(BaseSettings):
     @classmethod
     def normalize_samesite(cls, v: Any) -> str:
         return v.strip().lower() if isinstance(v, str) else v
+
+    @field_validator("DATABASE_BACKEND", mode="before")
+    @classmethod
+    def normalize_database_backend(cls, v: Any) -> str:
+        value = str(v).strip().lower()
+        if value in ("postgres", "postgresql"):
+            return "postgresql"
+        if value == "sqlite":
+            return value
+        raise ValueError("DATABASE_BACKEND must be 'sqlite' or 'postgresql'.")
+
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def normalize_database_url(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        value = str(v).strip()
+        return value or None
 
     @field_validator("TESSERACT_CMD", "PDF_BROWSER_PATH", mode="before")
     @classmethod

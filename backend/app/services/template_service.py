@@ -45,7 +45,21 @@ class TemplateService:
         # Security check: ensure valid zip and verify absence of macros or malicious payloads
         try:
             with zipfile.ZipFile(io.BytesIO(docx_bytes)) as z:
-                namelist = z.namelist()
+                infos = z.infolist()
+                if len(infos) > 2000:
+                    raise ValueError("Security violation: DOCX archive contains too many entries.")
+                total_uncompressed = sum(info.file_size for info in infos)
+                if total_uncompressed > 80 * 1024 * 1024:
+                    raise ValueError("Security violation: DOCX expanded size exceeds 80 MB.")
+                for info in infos:
+                    normalized = info.filename.replace("\\", "/")
+                    if normalized.startswith("/") or ".." in normalized.split("/"):
+                        raise ValueError("Security violation: DOCX contains an unsafe archive path.")
+                    if info.flag_bits & 0x1:
+                        raise ValueError("Security violation: encrypted DOCX entries are not supported.")
+                    if info.compress_size and info.file_size / info.compress_size > 1000:
+                        raise ValueError("Security violation: suspicious DOCX compression ratio.")
+                namelist = [info.filename for info in infos]
                 if any(n.startswith("word/vba") or (n.endswith(".bin") and "vba" in n.lower()) for n in namelist):
                     raise ValueError("Security violation: Template contains executable macros (VBA). Only macro-free .docx templates are permitted.")
                 

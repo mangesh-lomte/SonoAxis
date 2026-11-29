@@ -7,7 +7,7 @@ from backend.app.structuring.templates import TEMPLATES_CATALOG
 
 logger = logging.getLogger("sonovoice.db.schema")
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 DDL_STATEMENTS = [
     """
@@ -25,6 +25,7 @@ DDL_STATEMENTS = [
         gender TEXT,
         contact_number TEXT,
         clinical_notes TEXT,
+        created_by_user_id TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     );
@@ -58,6 +59,7 @@ DDL_STATEMENTS = [
         is_reviewed INTEGER NOT NULL DEFAULT 0,
         reviewed_by TEXT,
         reviewed_at TEXT,
+        created_by_user_id TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     );
@@ -159,6 +161,13 @@ DDL_STATEMENTS = [
         expires_at TEXT NOT NULL,
         revoked INTEGER NOT NULL DEFAULT 0
     );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS login_attempts (
+        id TEXT PRIMARY KEY,
+        client_key_hash TEXT NOT NULL,
+        attempted_at TEXT NOT NULL
+    );
     """
 ]
 
@@ -173,7 +182,8 @@ INDEX_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_revisions_report ON report_revisions(report_id, revision_number);",
     "CREATE INDEX IF NOT EXISTS idx_audio_report ON audio_recordings(report_id);",
     "CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);",
-    "CREATE INDEX IF NOT EXISTS idx_sessions_token ON user_sessions(token_hash);"
+    "CREATE INDEX IF NOT EXISTS idx_sessions_token ON user_sessions(token_hash);",
+    "CREATE INDEX IF NOT EXISTS idx_login_attempts_key_time ON login_attempts(client_key_hash, attempted_at);"
 ]
 
 def migrate_templates_table(conn):
@@ -229,6 +239,14 @@ def init_db(db_path: Optional[str] = None):
         s_cols = {row["name"] for row in conn.execute("PRAGMA table_info(user_sessions)").fetchall()}
         if "csrf_token" not in s_cols:
             conn.execute("ALTER TABLE user_sessions ADD COLUMN csrf_token TEXT")
+
+        p_cols = {row["name"] for row in conn.execute("PRAGMA table_info(patients)").fetchall()}
+        if "created_by_user_id" not in p_cols:
+            conn.execute("ALTER TABLE patients ADD COLUMN created_by_user_id TEXT")
+
+        r_cols = {row["name"] for row in conn.execute("PRAGMA table_info(reports)").fetchall()}
+        if "created_by_user_id" not in r_cols:
+            conn.execute("ALTER TABLE reports ADD COLUMN created_by_user_id TEXT")
 
         # Check and set schema version
         row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
@@ -307,3 +325,59 @@ def init_db(db_path: Optional[str] = None):
                 )
 
     logger.info("Database schema verification and initialization complete.")
+
+
+def verify_postgresql_schema() -> None:
+    """Fail startup cleanly when required Alembic migrations were not applied."""
+    required_tables = (
+        "schema_version", "users", "user_sessions", "patients", "reports",
+        "report_revisions", "audio_recordings", "examination_templates", "app_settings",
+    )
+    try:
+        with get_db() as conn:
+            for table in required_tables:
+                conn.execute(f'SELECT 1 FROM "{table}" LIMIT 1')
+            version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+            if version is None or int(version) < CURRENT_SCHEMA_VERSION:
+                raise RuntimeError("PostgreSQL schema version is out of date.")
+            _seed_postgresql_reference_data(conn)
+    except Exception as exc:
+        raise RuntimeError(
+            "PostgreSQL schema is not ready. Run 'alembic upgrade head' before starting SonoAxis."
+        ) from exc
+
+
+def _seed_postgresql_reference_data(conn) -> None:
+    """Idempotently seed non-clinical built-ins after an Alembic upgrade."""
+    now = datetime.now(timezone.utc).isoformat()
+    for tid, tdata in TEMPLATES_CATALOG.items():
+        existing = conn.execute("SELECT id FROM examination_templates WHERE id = ?", (tid,)).fetchone()
+        sections_json = json.dumps([s.__dict__ if hasattr(s, "__dict__") else s for s in tdata["sections"]])
+        if not existing:
+            conn.execute(
+                """
+                INSERT INTO examination_templates (
+                    id, name, gender, examination_type, canonical_sections, version, created_at,
+                    category, laterality, file_name, status, table_type, is_built_in, is_shared, approved_by, approved_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tid, tdata["name"], tdata.get("gender", "Any"), tdata.get("category", "abdomen_pelvis"),
+                    sections_json, 1, now, tdata.get("category", "abdomen_pelvis"),
+                    tdata.get("laterality", "not_applicable"), tdata.get("file_name"), "APPROVED",
+                    tdata.get("table_type", "none"), 1, 1, "System Initializer", now,
+                ),
+            )
+    defaults = (
+        ("stt_model", "small.en", "Primary speech recognition model"),
+        ("device", "cpu", "Inference computing device (cpu/cuda)"),
+        ("compute_type", "int8", "Whisper compute precision"),
+        ("audio_retention_days", "30", "Days to retain uploaded audio files"),
+        ("require_review_acknowledgment", "true", "Require confirmation of unassigned findings on review"),
+    )
+    for key, value, description in defaults:
+        if not conn.execute("SELECT key FROM app_settings WHERE key = ?", (key,)).fetchone():
+            conn.execute(
+                "INSERT INTO app_settings (key, value, description, updated_at) VALUES (?, ?, ?, ?)",
+                (key, json.dumps(value), description, now),
+            )

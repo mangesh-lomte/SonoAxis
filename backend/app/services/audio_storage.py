@@ -9,6 +9,25 @@ from backend.app.db.repositories.audio_repo import AudioRepository
 
 logger = logging.getLogger("sonovoice.audio")
 
+
+def validate_audio_payload(file_bytes: bytes, original_filename: str) -> str:
+    """Validate extension and lightweight container signature before persistence."""
+    ext = os.path.splitext(os.path.basename(original_filename))[1].lower()
+    if ext not in settings.ALLOWED_EXTENSIONS:
+        raise ValueError(f"Unsupported audio extension '{ext}'. Allowed: {settings.ALLOWED_EXTENSIONS}")
+    if len(file_bytes) < 12:
+        raise ValueError("Audio payload is empty or malformed.")
+    signatures = {
+        ".wav": file_bytes.startswith(b"RIFF") and file_bytes[8:12] == b"WAVE",
+        ".webm": file_bytes.startswith(b"\x1a\x45\xdf\xa3"),
+        ".ogg": file_bytes.startswith(b"OggS"),
+        ".mp3": file_bytes.startswith(b"ID3") or file_bytes[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"),
+        ".m4a": len(file_bytes) >= 12 and file_bytes[4:8] == b"ftyp",
+    }
+    if not signatures.get(ext, False):
+        raise ValueError("Audio payload does not match its declared file type.")
+    return ext
+
 class AudioStorageService:
     @staticmethod
     def save_audio_file(
@@ -23,9 +42,7 @@ class AudioStorageService:
         Saves audio file with safe, generated UUID filename in settings.AUDIO_DIR.
         Validates size, extension, and prevents path traversal.
         """
-        ext = os.path.splitext(original_filename)[1].lower()
-        if ext not in settings.ALLOWED_EXTENSIONS:
-            raise ValueError(f"Unsupported audio extension '{ext}'. Allowed: {settings.ALLOWED_EXTENSIONS}")
+        ext = validate_audio_payload(file_bytes, original_filename)
 
         max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
         if len(file_bytes) > max_bytes:
@@ -62,7 +79,7 @@ class AudioStorageService:
             # Path traversal safety check
             real_path = os.path.abspath(path)
             real_audio_dir = os.path.abspath(settings.AUDIO_DIR)
-            if not real_path.startswith(real_audio_dir):
+            if os.path.commonpath([real_audio_dir, real_path]) != real_audio_dir:
                 raise PermissionError("Access denied: File outside designated audio directory.")
             return real_path if os.path.exists(real_path) else None
 
@@ -87,5 +104,5 @@ class AudioStorageService:
                         os.remove(fpath)
                         cleaned += 1
                     except Exception as e:
-                        logger.warning(f"Could not remove old audio {fpath}: {e}")
+                        logger.warning("Old audio cleanup failed (%s).", type(e).__name__)
         return cleaned

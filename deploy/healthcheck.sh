@@ -11,6 +11,7 @@ MAX_DISK_PCT="${SONOAXIS_MAX_DISK_PCT:-85}"
 MAX_BACKUP_AGE_HOURS="${SONOAXIS_MAX_BACKUP_AGE_HOURS:-26}"
 
 PAYLOAD="$(curl -fsS --max-time 5 "${HEALTH_URL}")"
+DATABASE_BACKEND="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("database_backend", "unknown"))' "${PAYLOAD}")"
 
 python3 - "${PAYLOAD}" <<'PY'
 import json, sys
@@ -24,6 +25,7 @@ print(
     "READINESS "
     f"status={data.get('status')} "
     f"db={data.get('database_reachable')} "
+    f"backend={data.get('database_backend')} "
     f"whisper={data.get('whisper_ready')} "
     f"tesseract={data.get('tesseract_ready')} "
     f"pdf={data.get('pdf_ready')}"
@@ -40,9 +42,16 @@ if [[ -d "${DATA_ROOT}" ]]; then
 fi
 
 if [[ -d "${BACKUP_DIR}" ]]; then
-    LATEST_BACKUP="$(find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'sonovoice_*.db*' | sort -r | head -n 1 || true)"
+    if [[ "${DATABASE_BACKEND}" == "postgresql" ]]; then
+        BACKUP_PATTERN='sonoaxis_postgresql_*.dump'
+        BACKUP_LABEL='PostgreSQL'
+    else
+        BACKUP_PATTERN='sonovoice_*.db*'
+        BACKUP_LABEL='SQLite'
+    fi
+    LATEST_BACKUP="$(find "${BACKUP_DIR}" -maxdepth 1 -type f -name "${BACKUP_PATTERN}" | sort -r | head -n 1 || true)"
     if [[ -z "${LATEST_BACKUP}" ]]; then
-        echo "BACKUP_WARNING no verified SQLite backup found in ${BACKUP_DIR}" >&2
+        echo "BACKUP_WARNING no verified ${BACKUP_LABEL} backup found in ${BACKUP_DIR}" >&2
         exit 4
     fi
     AGE_HOURS="$(python3 -c 'import os,sys,time; print(int((time.time()-os.path.getmtime(sys.argv[1]))/3600))' "${LATEST_BACKUP}")"
