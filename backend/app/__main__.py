@@ -16,6 +16,9 @@ def main() -> None:
         "backend.app.main:app",
         host=args.host or settings.HOST,
         port=args.port or settings.PORT,
+        workers=1,
+        proxy_headers=settings.PROXY_HEADERS,
+        forwarded_allow_ips=settings.FORWARDED_ALLOW_IPS,
         log_level="debug" if settings.DEBUG else "info",
     )
 

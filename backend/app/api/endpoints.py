@@ -265,8 +265,18 @@ def change_own_password(
 ):
     try:
         AuthService.change_password(current_user["id"], req.current_password, req.new_password)
-        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-        response.delete_cookie(key=CSRF_COOKIE_NAME, path="/")
+        response.delete_cookie(
+            key=SESSION_COOKIE_NAME,
+            path="/",
+            secure=settings.SECURE_COOKIES,
+            samesite=settings.COOKIE_SAMESITE,
+        )
+        response.delete_cookie(
+            key=CSRF_COOKIE_NAME,
+            path="/",
+            secure=settings.SECURE_COOKIES,
+            samesite=settings.COOKIE_SAMESITE,
+        )
         return {"changed": True}
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

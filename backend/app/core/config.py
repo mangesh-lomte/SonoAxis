@@ -87,8 +87,10 @@ class Settings(BaseSettings):
     ]
     SECURE_COOKIES: bool = False
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+    PROXY_HEADERS: bool = True
+    FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 
-    @field_validator("DEBUG", "SECURE_COOKIES", mode="before")
+    @field_validator("DEBUG", "SECURE_COOKIES", "PROXY_HEADERS", mode="before")
     @classmethod
     def parse_bool(cls, v: Any) -> bool:
         if isinstance(v, str):

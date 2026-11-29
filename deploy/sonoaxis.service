@@ -1,0 +1,44 @@
+# Target Linux systemd unit template for SonoAxis
+# Install target: /etc/systemd/system/sonoaxis.service (do NOT modify unrelated services)
+
+[Unit]
+Description=SonoAxis Clinical Ultrasound Reporting API & Frontend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sonoaxis
+Group=sonoaxis
+UMask=0027
+WorkingDirectory=/var/www/sonoaxis/current
+EnvironmentFile=/etc/sonoaxis/sonoaxis.env
+
+# Single worker (--workers 1) is mandatory while backed by SQLite WAL.
+ExecStart=/var/www/sonoaxis/current/.venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 8001 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1
+
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=45
+TimeoutStopSec=30
+
+# Service logging in journald / /var/log/sonoaxis
+StandardOutput=append:/var/log/sonoaxis/app.log
+StandardError=append:/var/log/sonoaxis/error.log
+LogsDirectory=sonoaxis
+LogsDirectoryMode=0750
+
+# Process & filesystem isolation
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadOnlyPaths=/etc/sonoaxis
+ReadWritePaths=/var/lib/sonoaxis /var/log/sonoaxis
+
+[Install]
+WantedBy=multi-user.target
