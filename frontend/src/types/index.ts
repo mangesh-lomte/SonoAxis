@@ -248,9 +248,18 @@ export interface DocStructureResponse {
 export interface EngineStatus {
   engine: string;
   active_model?: string | null;
+  default_model?: string;
+  ready?: boolean;
+  reason?: string;
   device: string;
   compute_type: string;
-  available_models: { name: string; size: string; status: string; path: string }[];
+  available_models: { name: string; size?: string; size_mb?: number; is_loaded?: boolean; status?: string; path?: string }[];
+  ocr?: {
+    available: boolean;
+    ready: boolean;
+    source: string;
+    reason: string;
+  };
 }
 
 export type DoctorRole = 'Radiologist' | 'Administrator';
@@ -291,7 +300,9 @@ export interface DashboardStats {
 export interface ExportStatus {
   docx_export: boolean;
   pdf_export: boolean;
+  pdf_ready?: boolean;
   pdf_engine: string;
+  pdf_reason?: string;
 }
 
 export interface BoundingBox {

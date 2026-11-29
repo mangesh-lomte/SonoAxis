@@ -1,6 +1,7 @@
 import os
 import time
 import logging
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Optional, Dict, Any, List
 import ctranslate2
 from faster_whisper import WhisperModel
@@ -48,39 +49,92 @@ class SpeechRecognitionService:
         self._active_compute_type = "int8"
         logger.info(f"Using CPU execution with compute_type=int8 (threads={settings.CPU_THREADS})")
 
-    def get_available_models(self) -> List[Dict[str, Any]]:
+    def get_available_models(self, include_paths: bool = False) -> List[Dict[str, Any]]:
         """Scans local models directory to list fully downloaded, offline-ready models."""
         available = []
         if os.path.exists(settings.MODELS_DIR):
-            for name in os.listdir(settings.MODELS_DIR):
+            for name in sorted(os.listdir(settings.MODELS_DIR)):
                 model_path = os.path.join(settings.MODELS_DIR, name)
                 if os.path.isdir(model_path):
                     has_model_bin = os.path.exists(os.path.join(model_path, "model.bin"))
                     has_config = os.path.exists(os.path.join(model_path, "config.json"))
                     if has_model_bin and has_config:
                         sz_mb = sum(
-                            os.path.getsize(os.path.join(model_path, f)) 
-                            for f in os.listdir(model_path) 
+                            os.path.getsize(os.path.join(model_path, f))
+                            for f in os.listdir(model_path)
                             if os.path.isfile(os.path.join(model_path, f))
                         ) / (1024 * 1024)
-                        available.append({
+                        entry: Dict[str, Any] = {
                             "name": name,
-                            "path": model_path,
                             "size_mb": round(sz_mb, 2),
-                            "is_loaded": (name == self._loaded_model_name)
-                        })
+                            "is_loaded": self._loaded_model_name in (name, model_path),
+                        }
+                        if include_paths:
+                            entry["path"] = model_path
+                        available.append(entry)
         return available
 
+    @staticmethod
+    def _is_valid_model_dir(candidate: str) -> bool:
+        return os.path.isdir(candidate) and os.path.exists(os.path.join(candidate, "model.bin"))
+
     def get_model_path(self, model_name: str) -> str:
-        """Resolves local absolute path for a requested model."""
-        clean_name = os.path.basename(model_name)
-        model_path = os.path.join(settings.MODELS_DIR, clean_name)
-        if not os.path.isdir(model_path) or not os.path.exists(os.path.join(model_path, "model.bin")):
-            raise FileNotFoundError(
-                f"Model '{clean_name}' is not downloaded locally in {settings.MODELS_DIR}. "
-                f"Clinical operation requires pre-downloaded offline models."
-            )
-        return model_path
+        """Resolves local path for a model name, relative path, or Windows/POSIX path."""
+        spec = (model_name or "").strip()
+        if not spec:
+            raise FileNotFoundError("Whisper model identifier is empty and is not downloaded locally.")
+
+        is_absolute_spec = (
+            os.path.isabs(spec)
+            or PureWindowsPath(spec).is_absolute()
+            or PurePosixPath(spec).is_absolute()
+        )
+        has_separator = ("/" in spec) or ("\\" in spec) or spec.startswith(".")
+
+        if is_absolute_spec:
+            candidate = os.path.normpath(spec)
+            if self._is_valid_model_dir(candidate):
+                return candidate
+        elif has_separator:
+            candidates = [
+                os.path.abspath(spec),
+                os.path.abspath(os.path.join(settings.BASE_DIR, spec)),
+                os.path.abspath(os.path.join(settings.MODELS_DIR, spec)),
+            ]
+            for candidate in candidates:
+                if self._is_valid_model_dir(candidate):
+                    return candidate
+        else:
+            candidate = os.path.join(settings.MODELS_DIR, spec)
+            if self._is_valid_model_dir(candidate):
+                return candidate
+
+        display_name = os.path.basename(spec.rstrip("/\\")) or spec
+        raise FileNotFoundError(
+            f"Model '{display_name}' is not downloaded locally. "
+            "Clinical operation requires pre-downloaded offline models."
+        )
+
+    def get_readiness(self) -> Dict[str, Any]:
+        """Returns public offline Whisper readiness metadata without exposing host paths."""
+        models = self.get_available_models()
+        default_spec = (settings.DEFAULT_MODEL or "").strip()
+        default_label = os.path.basename(default_spec.rstrip("/\\")) or default_spec
+        try:
+            self.get_model_path(default_spec)
+            return {
+                "ready": True,
+                "default_model": default_label,
+                "available_models": [m["name"] for m in models],
+                "reason": "Offline Whisper model ready.",
+            }
+        except FileNotFoundError:
+            return {
+                "ready": False,
+                "default_model": default_label,
+                "available_models": [m["name"] for m in models],
+                "reason": f"Configured Whisper model '{default_label}' is not downloaded locally.",
+            }
 
     def load_model(self, model_name: Optional[str] = None, force_device: Optional[str] = None) -> WhisperModel:
         """Lazily loads the requested Whisper model into memory as a singleton."""

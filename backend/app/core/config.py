@@ -1,7 +1,8 @@
+import json
 import os
-from typing import Any, List
+from typing import Annotated, Any, List, Literal, Optional
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -31,6 +32,7 @@ class Settings(BaseSettings):
     OCR_ALIASES_FILE: str = os.path.join(CONFIG_DIR, "ocr_aliases.json")
     REFERENCES_DIR: str = os.path.join(BASE_DIR, "references")
     TEMPLATE_UPLOADS_DIR: str = os.path.join(BASE_DIR, "uploads", "templates")
+    FRONTEND_DIST_DIR: str = os.path.join(BASE_DIR, "frontend", "dist")
 
     def model_post_init(self, __context: Any) -> None:
         # Derive dependent paths when BASE_DIR / DATA_DIR / CONFIG_DIR are overridden via env or args.
@@ -40,6 +42,7 @@ class Settings(BaseSettings):
             "DATA_DIR": os.path.join(self.BASE_DIR, "data"),
             "REFERENCES_DIR": os.path.join(self.BASE_DIR, "references"),
             "TEMPLATE_UPLOADS_DIR": os.path.join(self.BASE_DIR, "uploads", "templates"),
+            "FRONTEND_DIST_DIR": os.path.join(self.BASE_DIR, "frontend", "dist"),
         }
         for field, default_path in base_defaults.items():
             resolved = default_path if field not in self.model_fields_set else os.path.abspath(getattr(self, field))
@@ -65,7 +68,7 @@ class Settings(BaseSettings):
             resolved = default_path if field not in self.model_fields_set else os.path.abspath(getattr(self, field))
             setattr(self, field, resolved)
 
-    # Speech Recognition Settings
+    # Speech Recognition & External Tools Settings
     DEFAULT_MODEL: str = "base.en"  # "base.en" or "small.en"
     DEVICE: str = "cpu"             # "cuda" or "cpu"
     COMPUTE_TYPE: str = "int8"      # "int8" for CPU, "float16" for GPU
@@ -73,13 +76,58 @@ class Settings(BaseSettings):
     MAX_UPLOAD_SIZE_MB: int = 50
     ALLOWED_EXTENSIONS: List[str] = [".wav", ".mp3", ".m4a", ".webm", ".ogg"]
     AUDIO_RETENTION_DAYS: int = 30
+    TESSERACT_CMD: Optional[str] = None
+    PDF_BROWSER_PATH: Optional[str] = None
 
-    @field_validator("DEBUG", mode="before")
+    # CORS & Session Cookie Settings
+    ALLOWED_ORIGINS: Annotated[List[str], NoDecode] = [
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        "http://127.0.0.1:5173",
+    ]
+    SECURE_COOKIES: bool = False
+    COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+
+    @field_validator("DEBUG", "SECURE_COOKIES", mode="before")
     @classmethod
-    def parse_debug(cls, v):
+    def parse_bool(cls, v: Any) -> bool:
         if isinstance(v, str):
             return v.lower() in ("true", "1", "yes", "on", "debug")
         return bool(v)
+
+    @field_validator("COOKIE_SAMESITE", mode="before")
+    @classmethod
+    def normalize_samesite(cls, v: Any) -> str:
+        return v.strip().lower() if isinstance(v, str) else v
+
+    @field_validator("TESSERACT_CMD", "PDF_BROWSER_PATH", mode="before")
+    @classmethod
+    def normalize_optional_cmd(cls, v: Any) -> Optional[str]:
+        if isinstance(v, str):
+            stripped = v.strip()
+            return stripped or None
+        return v
+
+    @field_validator("ALLOWED_ORIGINS", mode="before")
+    @classmethod
+    def parse_allowed_origins(cls, v: Any) -> List[str]:
+        if isinstance(v, str):
+            stripped = v.strip()
+            if stripped.startswith("["):
+                origins = json.loads(stripped)
+            else:
+                origins = [item.strip() for item in stripped.split(",") if item.strip()]
+        elif isinstance(v, (list, tuple)):
+            origins = [str(item).strip() for item in v if str(item).strip()]
+        else:
+            raise ValueError("ALLOWED_ORIGINS must be a list or comma-separated string of origins.")
+
+        normalized = [origin.rstrip("/") for origin in origins if origin.rstrip("/")]
+        if not normalized:
+            raise ValueError("ALLOWED_ORIGINS must contain at least one explicit origin.")
+        if "*" in normalized:
+            raise ValueError("Wildcard '*' is not allowed in ALLOWED_ORIGINS with credentialed requests.")
+        return normalized
 
 settings = Settings()
 

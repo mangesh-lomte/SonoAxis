@@ -205,7 +205,8 @@ def login_doctor(req: LoginRequest, request: Request, response: FastAPIResponse)
         key=SESSION_COOKIE_NAME,
         value=token,
         httponly=True,
-        samesite="lax",
+        secure=settings.SECURE_COOKIES,
+        samesite=settings.COOKIE_SAMESITE,
         path="/",
         max_age=SESSION_TTL_SECONDS,
     )
@@ -213,7 +214,8 @@ def login_doctor(req: LoginRequest, request: Request, response: FastAPIResponse)
         key=CSRF_COOKIE_NAME,
         value=csrf_token,
         httponly=False,
-        samesite="lax",
+        secure=settings.SECURE_COOKIES,
+        samesite=settings.COOKIE_SAMESITE,
         path="/",
         max_age=SESSION_TTL_SECONDS,
     )
@@ -224,8 +226,18 @@ def login_doctor(req: LoginRequest, request: Request, response: FastAPIResponse)
 def logout_doctor(request: Request, response: FastAPIResponse):
     token, _ = _extract_auth_credentials(request)
     AuthService.revoke_session(token)
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-    response.delete_cookie(key=CSRF_COOKIE_NAME, path="/")
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        secure=settings.SECURE_COOKIES,
+        samesite=settings.COOKIE_SAMESITE,
+    )
+    response.delete_cookie(
+        key=CSRF_COOKIE_NAME,
+        path="/",
+        secure=settings.SECURE_COOKIES,
+        samesite=settings.COOKIE_SAMESITE,
+    )
     return {"logged_out": True}
 
 
@@ -298,31 +310,60 @@ class HealthResponse(BaseModel):
     status: str
     app_name: str
     version: str
+    database_reachable: bool
+    whisper_ready: bool
+    tesseract_ready: bool
+    pdf_ready: bool
 
 class EngineStatusResponse(BaseModel):
     engine: str
     active_model: Optional[str]
+    default_model: str
+    ready: bool
+    reason: str
     device: str
     compute_type: str
     available_models: List[Dict[str, Any]]
+    ocr: Dict[str, Any]
+
+def _is_database_reachable() -> bool:
+    try:
+        with get_db() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return True
+    except Exception:
+        return False
 
 @public_router.get("/health", response_model=HealthResponse)
 def get_health():
+    db_ok = _is_database_reachable()
+    whisper_ok = speech_service.get_readiness()["ready"]
+    tesseract_ok = ocr_engine.get_status()["ready"]
+    pdf_ok = PDFExportService.get_status()["ready"]
     return HealthResponse(
-        status="healthy",
+        status="healthy" if db_ok else "degraded",
         app_name=settings.APP_NAME,
         version=settings.VERSION,
+        database_reachable=db_ok,
+        whisper_ready=whisper_ok,
+        tesseract_ready=tesseract_ok,
+        pdf_ready=pdf_ok,
     )
 
 @router.get("/engine/status", response_model=EngineStatusResponse)
 def get_engine_status():
     models = speech_service.get_available_models()
+    readiness = speech_service.get_readiness()
     return EngineStatusResponse(
         engine="Faster-Whisper (CTranslate2)",
         active_model=speech_service._loaded_model_name,
+        default_model=readiness["default_model"],
+        ready=readiness["ready"],
+        reason=readiness["reason"],
         device=speech_service._active_device,
         compute_type=speech_service._active_compute_type,
-        available_models=models
+        available_models=models,
+        ocr=ocr_engine.get_status(),
     )
 
 @router.get("/engine/models")
@@ -1129,11 +1170,14 @@ def confirm_ocr_measurements(
 
 @router.get("/exports/status")
 def get_export_status():
-    pdf_ready = PDFExportService.is_available()
+    pdf_status = PDFExportService.get_status()
+    pdf_ready = pdf_status["ready"]
     return {
         "docx_export": True,
         "pdf_export": pdf_ready,
-        "pdf_engine": "Microsoft Edge Headless" if pdf_ready else "Unavailable"
+        "pdf_ready": pdf_ready,
+        "pdf_engine": pdf_status["renderer_name"] or "Unavailable",
+        "pdf_reason": pdf_status["reason"],
     }
 
 @router.get("/reports/{report_id}/preview")

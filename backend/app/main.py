@@ -1,6 +1,7 @@
 import os
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from pathlib import Path
+from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -22,10 +23,10 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS restricted strictly to localhost loopback
+# CORS restricted to configured explicit origins (loopback defaults)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:8000", "http://localhost:8000", "http://127.0.0.1:5173"],
+    allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -40,27 +41,34 @@ static_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "stat
 os.makedirs(static_dir, exist_ok=True)
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
-# Production React frontend static directory
-frontend_dist = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "dist"))
-assets_dir = os.path.join(frontend_dist, "assets")
-if os.path.exists(assets_dir):
+# Production React frontend static assets directory (optional if not yet built)
+assets_dir = os.path.join(settings.FRONTEND_DIST_DIR, "assets")
+if os.path.isdir(assets_dir):
     app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
 # SPA catch-all route for frontend navigation
 @app.get("/{full_path:path}")
 def serve_spa(full_path: str = ""):
-    # Check if a specific file exists in frontend_dist (e.g. favicon.svg, icons.svg)
-    if full_path:
-        direct_file = os.path.join(frontend_dist, full_path)
-        if os.path.isfile(direct_file):
-            return FileResponse(direct_file)
-    
-    # Return React index.html for all client-side routes (/, /reports, /patients, etc.)
-    react_index = os.path.join(frontend_dist, "index.html")
-    if os.path.exists(react_index):
+    clean_path = full_path.lstrip("/")
+    if clean_path == "api" or clean_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    dist_root = Path(settings.FRONTEND_DIST_DIR).resolve()
+
+    # Serve existing built asset/file only if safely contained inside FRONTEND_DIST_DIR
+    if clean_path:
+        try:
+            direct_file = (dist_root / clean_path).resolve()
+            if direct_file.is_relative_to(dist_root) and direct_file.is_file():
+                return FileResponse(str(direct_file))
+        except (OSError, ValueError):
+            pass
+
+    # Return React index.html for client-side routes (/, /reports, /patients, etc.)
+    react_index = dist_root / "index.html"
+    if react_index.is_file():
         return FileResponse(
-            react_index,
+            str(react_index),
             headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
         )
-    return {"message": "Frontend build not found"}
-    return {"message": "SonoVoice service running. Frontend dist not built."}
+    return {"message": "SonoAxis service running. Frontend dist not built."}

@@ -22,10 +22,7 @@ from backend.app.ocr.extractor import (
     get_assignable_target_fields,
 )
 
-OCR_STORAGE_DIR = Path(settings.OCR_UPLOAD_DIR)
-OCR_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-
-TESSERACT_CANDIDATE_PATHS = [
+OCR_WINDOWS_CANDIDATE_PATHS = [
     r"C:\Program Files\Tesseract-OCR\tesseract.exe",
     r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
     r"D:\tools\tesseract\tesseract.exe",
@@ -33,15 +30,73 @@ TESSERACT_CANDIDATE_PATHS = [
 ]
 
 
-def find_tesseract_binary() -> Optional[str]:
-    """Checks if a valid tesseract binary exists in PATH or standard local directories."""
+def _resolve_configured_executable(configured: str) -> Optional[str]:
+    """Resolves a configured executable path or command name without unsafe fallback."""
+    if os.path.isfile(configured):
+        return configured
+    # Support bare command names (e.g. 'tesseract') via PATH lookup.
+    if os.path.sep not in configured and (os.path.altsep is None or os.path.altsep not in configured):
+        resolved = shutil.which(configured)
+        if resolved and os.path.isfile(resolved):
+            return resolved
+    return None
+
+
+def discover_tesseract_status() -> Dict[str, Any]:
+    """Discovers local Tesseract OCR executable cleanly across Windows and POSIX hosts."""
+    configured = settings.TESSERACT_CMD
+    if configured:
+        resolved = _resolve_configured_executable(configured)
+        if resolved:
+            return {
+                "available": True,
+                "ready": True,
+                "path": resolved,
+                "source": "config",
+                "reason": "Tesseract OCR ready (configured).",
+            }
+        # Never mask an explicit misconfiguration by falling back to system defaults.
+        return {
+            "available": False,
+            "ready": False,
+            "path": None,
+            "source": "config",
+            "reason": "Tesseract OCR is unavailable: configured TESSERACT_CMD executable was not found.",
+        }
+
     cmd = shutil.which("tesseract")
     if cmd:
-        return cmd
-    for p in TESSERACT_CANDIDATE_PATHS:
-        if os.path.isfile(p):
-            return p
-    return None
+        return {
+            "available": True,
+            "ready": True,
+            "path": cmd,
+            "source": "path",
+            "reason": "Tesseract OCR ready.",
+        }
+
+    if os.name == "nt":
+        for candidate in OCR_WINDOWS_CANDIDATE_PATHS:
+            if os.path.isfile(candidate):
+                return {
+                    "available": True,
+                    "ready": True,
+                    "path": candidate,
+                    "source": "windows_default",
+                    "reason": "Tesseract OCR ready.",
+                }
+
+    return {
+        "available": False,
+        "ready": False,
+        "path": None,
+        "source": "none",
+        "reason": "Tesseract OCR executable not found on PATH or SONOVOICE_TESSERACT_CMD.",
+    }
+
+
+def find_tesseract_binary() -> Optional[str]:
+    """Checks if a valid tesseract binary exists via config, PATH, or Windows defaults."""
+    return discover_tesseract_status()["path"]
 
 
 def _is_border_glyph(token: str) -> bool:
@@ -375,12 +430,23 @@ class UltrasoundOCREngine:
         if self.tesseract_cmd:
             pytesseract.pytesseract.tesseract_cmd = self.tesseract_cmd
 
+    def get_status(self) -> Dict[str, Any]:
+        """Returns public OCR readiness metadata without exposing host paths."""
+        status_info = discover_tesseract_status()
+        if status_info["path"]:
+            self.tesseract_cmd = status_info["path"]
+            pytesseract.pytesseract.tesseract_cmd = status_info["path"]
+        else:
+            self.tesseract_cmd = None
+        return {
+            "available": status_info["available"],
+            "ready": status_info["ready"],
+            "source": status_info["source"],
+            "reason": status_info["reason"],
+        }
+
     def is_tesseract_available(self) -> bool:
-        if not self.tesseract_cmd:
-            self.tesseract_cmd = find_tesseract_binary()
-            if self.tesseract_cmd:
-                pytesseract.pytesseract.tesseract_cmd = self.tesseract_cmd
-        return self.tesseract_cmd is not None
+        return self.get_status()["ready"]
 
     def process_and_extract(
         self,
@@ -392,10 +458,9 @@ class UltrasoundOCREngine:
         existing_sections: Optional[List[Dict[str, Any]]] = None,
         ocr_mode: str = "auto",
     ) -> OCRUploadResponse:
-        if not self.is_tesseract_available():
-            raise RuntimeError(
-                "Tesseract OCR executable not found on host system. Local image recognition requires Tesseract OCR."
-            )
+        status_info = self.get_status()
+        if not status_info["ready"]:
+            raise RuntimeError(status_info["reason"])
 
         start_time = time.perf_counter()
 

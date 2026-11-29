@@ -6,23 +6,158 @@ import subprocess
 import logging
 from typing import Dict, Any, Optional
 
+from backend.app.core.config import settings
 from backend.app.export.preview_service import PreviewService
 
 logger = logging.getLogger("sonovoice.export.pdf")
 
-EDGE_SEARCH_PATHS = [
+WINDOWS_EDGE_PATHS = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    shutil.which("msedge") or ""
 ]
+WINDOWS_CHROME_PATHS = [
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+]
+POSIX_BROWSER_COMMANDS = (
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+)
+POSIX_BROWSER_PATHS = (
+    "/usr/bin/microsoft-edge",
+    "/usr/bin/microsoft-edge-stable",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+)
+
+
+def _classify_renderer_name(executable_path: Optional[str]) -> Optional[str]:
+    if not executable_path:
+        return None
+    name = os.path.basename(executable_path).lower()
+    if "edge" in name:
+        return "Microsoft Edge Headless"
+    if "chromium" in name:
+        return "Chromium Headless"
+    if "chrome" in name:
+        return "Google Chrome Headless"
+    return "Headless Browser"
+
+
+def _resolve_configured_browser(configured: str) -> Optional[str]:
+    if os.path.isfile(configured):
+        return configured
+    if os.path.sep not in configured and (os.path.altsep is None or os.path.altsep not in configured):
+        resolved = shutil.which(configured)
+        if resolved and os.path.isfile(resolved):
+            return resolved
+    return None
+
 
 class PDFExportService:
     @classmethod
+    def discover_browser(cls) -> Dict[str, Any]:
+        """Discovers a headless PDF browser executable across Windows and POSIX hosts."""
+        configured = settings.PDF_BROWSER_PATH
+        if configured:
+            resolved = _resolve_configured_browser(configured)
+            if resolved:
+                return {
+                    "available": True,
+                    "ready": True,
+                    "path": resolved,
+                    "renderer_name": _classify_renderer_name(resolved),
+                    "source": "config",
+                    "reason": "Headless PDF renderer ready (configured).",
+                }
+            return {
+                "available": False,
+                "ready": False,
+                "path": None,
+                "renderer_name": None,
+                "source": "config",
+                "reason": "Headless PDF renderer unavailable: configured PDF_BROWSER_PATH was not found.",
+            }
+
+        if os.name == "nt":
+            candidates = (
+                WINDOWS_EDGE_PATHS
+                + [shutil.which("msedge") or "", shutil.which("chrome") or ""]
+                + WINDOWS_CHROME_PATHS
+                + [shutil.which("chromium") or ""]
+            )
+            for p in candidates:
+                if p and os.path.isfile(p):
+                    return {
+                        "available": True,
+                        "ready": True,
+                        "path": p,
+                        "renderer_name": _classify_renderer_name(p),
+                        "source": "windows_discovery",
+                        "reason": "Headless PDF renderer ready.",
+                    }
+        else:
+            for cmd in POSIX_BROWSER_COMMANDS:
+                resolved = shutil.which(cmd)
+                if resolved and os.path.isfile(resolved):
+                    return {
+                        "available": True,
+                        "ready": True,
+                        "path": resolved,
+                        "renderer_name": _classify_renderer_name(resolved),
+                        "source": "path",
+                        "reason": "Headless PDF renderer ready.",
+                    }
+            for p in POSIX_BROWSER_PATHS:
+                if os.path.isfile(p):
+                    return {
+                        "available": True,
+                        "ready": True,
+                        "path": p,
+                        "renderer_name": _classify_renderer_name(p),
+                        "source": "posix_default",
+                        "reason": "Headless PDF renderer ready.",
+                    }
+
+        return {
+            "available": False,
+            "ready": False,
+            "path": None,
+            "renderer_name": None,
+            "source": "none",
+            "reason": "No supported headless Chromium/Edge/Chrome browser found.",
+        }
+
+    @classmethod
     def get_edge_path(cls) -> Optional[str]:
-        for p in EDGE_SEARCH_PATHS:
-            if p and os.path.exists(p) and os.path.isfile(p):
-                return p
-        return None
+        return cls.discover_browser()["path"]
+
+    @classmethod
+    def get_status(cls) -> Dict[str, Any]:
+        """Returns public PDF renderer readiness without exposing full filesystem paths."""
+        info = cls.discover_browser()
+        edge_override = cls.get_edge_path()
+        if edge_override and not info["available"] and info["source"] != "config":
+            return {
+                "available": True,
+                "ready": True,
+                "renderer_name": _classify_renderer_name(edge_override),
+                "source": "override",
+                "reason": "Headless PDF renderer ready.",
+            }
+        return {
+            "available": info["available"],
+            "ready": info["ready"],
+            "renderer_name": info["renderer_name"],
+            "source": info["source"],
+            "reason": info["reason"],
+        }
 
     @classmethod
     def is_available(cls) -> bool:
@@ -59,29 +194,27 @@ class PDFExportService:
     @classmethod
     def generate_pdf(cls, report_data: Dict[str, Any], timeout_seconds: int = 45) -> bytes:
         """
-        Converts the canonical report HTML to high-fidelity PDF using headless Microsoft Edge.
-        Ensures exact US Letter geometry and zero cost / zero external dependency.
+        Converts canonical report HTML to PDF via headless Edge, Chrome, or Chromium.
+        Ensures US Letter geometry with zero cloud dependencies.
         """
-        edge_exe = cls.get_edge_path()
-        if not edge_exe:
-            raise RuntimeError(
-                "Microsoft Edge executable not found. Headless PDF generation requires Microsoft Edge."
-            )
+        browser_exe = cls.get_edge_path()
+        if not browser_exe:
+            raise RuntimeError(cls.get_status()["reason"])
 
         html_content = PreviewService.render_html(report_data)
 
-        # Temporary files for HTML source, PDF output, and isolated headless Edge profile
+        # Temporary files for HTML source, PDF output, and isolated headless browser profile
         with tempfile.NamedTemporaryFile(suffix=".html", delete=False, mode="w", encoding="utf-8") as f_html:
             f_html.write(html_content)
             html_temp_path = f_html.name
 
         pdf_temp_path = html_temp_path.replace(".html", ".pdf")
-        err_temp_path = html_temp_path.replace(".html", ".edge.err.log")
-        edge_profile_dir = tempfile.mkdtemp(prefix="sonoaxis_edge_profile_")
+        err_temp_path = html_temp_path.replace(".html", ".browser.err.log")
+        browser_profile_dir = tempfile.mkdtemp(prefix="sonoaxis_edge_profile_")
 
         try:
             cmd = [
-                edge_exe,
+                browser_exe,
                 "--headless",
                 "--disable-gpu",
                 "--no-first-run",
@@ -91,7 +224,7 @@ class PDFExportService:
                 "--disable-extensions",
                 "--disable-sync",
                 "--no-pdf-header-footer",
-                f"--user-data-dir={edge_profile_dir}",
+                f"--user-data-dir={browser_profile_dir}",
                 f"--print-to-pdf={pdf_temp_path}",
                 html_temp_path
             ]
@@ -147,11 +280,11 @@ class PDFExportService:
 
             if not terminated_after_complete and returncode != 0:
                 err_msg = cls._read_text_safe(err_temp_path)
-                logger.error(f"Edge headless PDF conversion failed (code {returncode}): {err_msg}")
-                raise RuntimeError(f"Edge PDF generation failed with exit code {returncode}")
+                logger.error(f"Headless browser PDF conversion failed (code {returncode}): {err_msg}")
+                raise RuntimeError(f"Headless PDF generation failed with exit code {returncode}")
 
             if not os.path.exists(pdf_temp_path) or os.path.getsize(pdf_temp_path) == 0:
-                raise RuntimeError("Edge produced empty or missing PDF output.")
+                raise RuntimeError("Headless browser produced empty or missing PDF output.")
 
             with open(pdf_temp_path, "rb") as f_pdf:
                 pdf_bytes = f_pdf.read()
@@ -165,8 +298,8 @@ class PDFExportService:
                         os.remove(p)
                     except Exception:
                         pass
-            if os.path.exists(edge_profile_dir):
+            if os.path.exists(browser_profile_dir):
                 try:
-                    shutil.rmtree(edge_profile_dir, ignore_errors=True)
+                    shutil.rmtree(browser_profile_dir, ignore_errors=True)
                 except Exception:
                     pass
