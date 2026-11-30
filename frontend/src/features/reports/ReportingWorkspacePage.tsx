@@ -1027,17 +1027,17 @@ export const ReportingWorkspacePage: React.FC = () => {
   return (
     <div className="max-w-[1600px] mx-auto space-y-4">
       {/* TOP CONTROL BAR: Clinical Header & Actions */}
-      <div className="bg-white border border-slate-200 rounded-xl px-5 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200 rounded-xl px-3.5 sm:px-5 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
         {/* Left: Study Context */}
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="font-bold text-slate-900 text-sm tracking-tight">{report.report_number || report.id.slice(0, 8)}</span>
-            <span className="text-[11px] px-2 py-0.5 bg-slate-100 text-slate-700 font-semibold rounded border border-slate-200">
+            <span className="text-[11px] px-2 py-0.5 bg-slate-100 text-slate-700 font-semibold rounded border border-slate-200 truncate max-w-full">
               {templateDef?.name || report.template_name || report.template_id}
             </span>
           </div>
-          <span className="text-slate-300">|</span>
-          <div className="text-xs text-slate-600 flex items-center gap-1.5">
+          <span className="text-slate-300 hidden sm:inline">|</span>
+          <div className="text-xs text-slate-600 flex flex-wrap items-center gap-1.5 min-w-0">
             <span>Patient:</span>
             <strong className="text-slate-900 font-semibold">{patient?.full_name || report.patient_name || 'Anonymous'}</strong>
             <span className="text-slate-400 font-mono text-[11px]">({patient?.patient_id || '—'})</span>
@@ -1045,7 +1045,7 @@ export const ReportingWorkspacePage: React.FC = () => {
         </div>
 
         {/* Center: Draft vs Reviewed Pill & Rev counter */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
           <span
             className={`text-xs px-2.5 py-0.5 rounded font-bold tracking-wider uppercase flex items-center gap-1.5 ${
               isDraft
@@ -1172,7 +1172,7 @@ export const ReportingWorkspacePage: React.FC = () => {
 
       {/* Phase 10D: Audio Recording Recovery Alert */}
       {recoveredDraft && (
-        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl flex items-center justify-between text-xs text-amber-900 shadow-xs">
+        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 shadow-xs">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>

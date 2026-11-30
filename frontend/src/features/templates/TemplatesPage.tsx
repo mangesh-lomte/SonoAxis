@@ -209,7 +209,7 @@ export const TemplatesPage: React.FC = () => {
             Dynamic Word document management, layout extraction, and structured anatomical mapping
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => { setIsBulkImport(false); setShowImportModal(true); }}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs rounded-lg shadow-xs cursor-pointer transition"
@@ -248,7 +248,7 @@ export const TemplatesPage: React.FC = () => {
             />
           </form>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="text-slate-400 font-semibold text-[11px]">STATUS:</span>
             {['all', 'approved', 'draft_config', 'archived'].map((st) => (
               <button
@@ -676,7 +676,7 @@ export const TemplatesPage: React.FC = () => {
               >
                 Cancel
               </button>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() => handleSaveConfig(false)}
                   disabled={savingConfig}

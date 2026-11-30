@@ -233,14 +233,14 @@ export const DashboardPage: React.FC = () => {
               <div
                 key={r.id}
                 onClick={() => navigate(`/reports/${r.id}`)}
-                className="py-2.5 px-2 flex items-center justify-between hover:bg-slate-50 rounded-lg cursor-pointer transition"
+                className="py-2.5 px-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50 rounded-lg cursor-pointer transition"
               >
-                <div className="min-w-0 pr-4">
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0 sm:pr-4">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-bold text-slate-900 text-xs font-mono">
                       {r.report_number || r.id.slice(0, 8)}
                     </span>
-                    <span className="text-xs text-slate-700 font-semibold truncate max-w-xs">
+                    <span className="text-xs text-slate-700 font-semibold truncate max-w-[200px] sm:max-w-xs">
                       {r.patient_name || 'Unlinked Patient'}
                     </span>
                     {((r.patient_name || '').includes('[Demo]') ||
@@ -250,15 +250,15 @@ export const DashboardPage: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
-                    <span className="truncate max-w-xs">{r.template_name || r.template_id}</span>
+                  <div className="text-[11px] text-slate-500 flex items-center flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
+                    <span className="truncate max-w-full sm:max-w-xs">{r.template_name || r.template_id}</span>
                     <span>·</span>
                     <span>{r.report_date}</span>
                     <span>·</span>
                     <span className="font-mono">Rev #{r.revision_number}</span>
                   </div>
                 </div>
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 shrink-0">
                   <span
                     className={`text-[10px] px-2 py-0.5 rounded font-bold tracking-wide uppercase ${
                       r.status === 'REVIEWED'

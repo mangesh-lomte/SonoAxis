@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Users,
   Search,
@@ -16,8 +16,10 @@ import type { Patient, PatientCreate } from '../../types';
 
 export const PatientsPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlQuery = searchParams.get('query') || '';
   const [patients, setPatients] = useState<Patient[]>([]);
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(urlQuery);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,12 +55,18 @@ export const PatientsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadPatients();
-  }, []);
+    setSearchQuery(urlQuery);
+    loadPatients(urlQuery);
+  }, [urlQuery]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    loadPatients(searchQuery);
+    const trimmed = searchQuery.trim();
+    if (trimmed !== urlQuery) {
+      setSearchParams(trimmed ? { query: trimmed } : {});
+    } else {
+      loadPatients(trimmed);
+    }
   };
 
   const openCreateModal = () => {
