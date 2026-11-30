@@ -134,7 +134,8 @@ def get_db_connection(db_path: Optional[str] = None):
         raise RuntimeError(
             "PostgreSQL backend requires the 'psycopg' package; install project requirements."
         ) from exc
-    return PostgresConnectionAdapter(psycopg.connect(settings.DATABASE_URL, row_factory=dict_row))
+    psycopg_url = settings.DATABASE_URL.replace("postgresql+psycopg://", "postgresql://", 1)
+    return PostgresConnectionAdapter(psycopg.connect(psycopg_url, row_factory=dict_row))
 
 @contextmanager
 def get_db(db_path: Optional[str] = None) -> Generator[Any, None, None]:

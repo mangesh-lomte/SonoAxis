@@ -82,12 +82,20 @@ def migrate(source: Path, destination_url: str, dry_run: bool = False) -> dict:
 
             before_source = _count(source_conn, table)
             before_destination = _count(destination, table, postgres=True)
+            if table == "schema_version" and before_destination:
+                source_versions = {row["version"] for row in source_conn.execute("SELECT version FROM schema_version").fetchall()}
+                destination_versions = {row[0] for row in destination.execute("SELECT version FROM schema_version").fetchall()}
+                if source_versions != destination_versions:
+                    raise RuntimeError(f"Schema version mismatch; source={sorted(source_versions)}, destination={sorted(destination_versions)}")
+                report["tables"][table] = {"source": before_source, "destination_before": before_destination, "destination_after": before_destination}
+                continue
             rows = source_conn.execute(f'SELECT * FROM "{table}"').fetchall()
             if rows:
                 quoted_columns = ", ".join(f'"{column}"' for column in source_columns)
                 placeholders = ", ".join(["%s"] * len(source_columns))
                 sql = f'INSERT INTO "{table}" ({quoted_columns}) VALUES ({placeholders})'
-                destination.executemany(sql, [tuple(row[column] for column in source_columns) for row in rows])
+                with destination.cursor() as cursor:
+                    cursor.executemany(sql, [tuple(row[column] for column in source_columns) for row in rows])
             after_destination = _count(destination, table, postgres=True)
             if after_destination - before_destination != before_source:
                 raise RuntimeError(f"Row-count verification failed for {table}")

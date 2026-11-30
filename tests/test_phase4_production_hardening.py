@@ -187,6 +187,21 @@ def test_sqlite_to_postgres_migration_dry_run_commit_and_rollback(tmp_path, monk
         def fetchall(self): return self.rows
 
     class FakePostgres:
+        def cursor(self):
+            parent = self
+
+            class _Cursor:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def executemany(self, sql, rows):
+                    return parent.executemany(sql, rows)
+
+            return _Cursor()
+
         def __init__(self, path):
             init_db(str(path))
             self.conn = sqlite3.connect(path)

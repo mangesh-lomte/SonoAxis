@@ -24,7 +24,7 @@ class AudioRepository:
                 data.get("file_size"),
                 data.get("duration_seconds"),
                 now,
-                data.get("transcription_model", "small.en"),
+                data.get("transcription_model", "base.en"),
                 data.get("transcription_status", "completed"),
                 data.get("retention_policy", "retain")
             )

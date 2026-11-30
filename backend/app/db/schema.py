@@ -310,7 +310,7 @@ def init_db(db_path: Optional[str] = None):
 
         # Seed Default Settings
         default_settings = [
-            ("stt_model", "small.en", "Primary speech recognition model"),
+            ("stt_model", "base.en", "Primary speech recognition model"),
             ("device", "cpu", "Inference computing device (cpu/cuda)"),
             ("compute_type", "int8", "Whisper compute precision"),
             ("audio_retention_days", "30", "Days to retain uploaded audio files"),
@@ -369,7 +369,7 @@ def _seed_postgresql_reference_data(conn) -> None:
                 ),
             )
     defaults = (
-        ("stt_model", "small.en", "Primary speech recognition model"),
+        ("stt_model", "base.en", "Primary speech recognition model"),
         ("device", "cpu", "Inference computing device (cpu/cuda)"),
         ("compute_type", "int8", "Whisper compute precision"),
         ("audio_retention_days", "30", "Days to retain uploaded audio files"),

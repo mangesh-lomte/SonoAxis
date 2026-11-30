@@ -14,8 +14,8 @@ import os
 import secrets
 import sys
 
-from backend.app.db.schema import init_db
-from backend.app.db.connection import get_db
+from backend.app.db.schema import init_db, verify_postgresql_schema
+from backend.app.db.connection import get_db, get_database_backend
 from backend.app.services.auth_service import AuthService, hash_password
 
 
@@ -36,8 +36,15 @@ def _prompt_password(label: str, env_var: str | None = None) -> str:
     return pw1
 
 
+def _prepare_database() -> None:
+    if get_database_backend() == "postgresql":
+        verify_postgresql_schema()
+    else:
+        init_db()
+
+
 def cmd_init_demo() -> None:
-    init_db()
+    _prepare_database()
     rad_pw = _prompt_password("Dr. Aarav Sharma (asharma, Radiologist)", "SONOAXIS_RADIOLOGIST_PASSWORD")
     adm_pw = _prompt_password("System Administrator (sysadmin, Administrator)", "SONOAXIS_ADMIN_PASSWORD")
 
@@ -67,7 +74,7 @@ def cmd_init_demo() -> None:
 
 
 def cmd_reset_password(username: str) -> None:
-    init_db()
+    _prepare_database()
     clean = username.strip().lower()
     pw = _prompt_password(clean, "SONOAXIS_NEW_PASSWORD")
     with get_db() as conn:
@@ -83,7 +90,7 @@ def cmd_reset_password(username: str) -> None:
 
 
 def cmd_create_user(username: str, full_name: str, role: str) -> None:
-    init_db()
+    _prepare_database()
     pw = _prompt_password(username, "SONOAXIS_NEW_PASSWORD")
     u = AuthService.create_user({
         "username": username,
@@ -97,7 +104,7 @@ def cmd_create_user(username: str, full_name: str, role: str) -> None:
 
 
 def cmd_list_users() -> None:
-    init_db()
+    _prepare_database()
     for u in AuthService.list_users():
         tag = "Demo" if u.get("is_demo") else "Standard"
         state = "Active" if u.get("is_active") else "Inactive"

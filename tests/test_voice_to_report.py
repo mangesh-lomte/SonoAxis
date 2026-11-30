@@ -19,7 +19,7 @@ def test_voice_to_report_test_a_basic(speech_service):
     assert os.path.exists(audio_path)
     
     # 1. Transcribe actual audio using local Faster-Whisper
-    transcription = speech_service.transcribe(audio_path, model_name="small.en")
+    transcription = speech_service.transcribe(audio_path, model_name="base.en")
     raw_text = transcription["transcript"]
     assert len(raw_text) > 0
 
@@ -49,7 +49,7 @@ def test_voice_to_report_test_b_mandatory_correction(speech_service):
     Audio: 'Right kidney measures ten point two centimeters. Liver is normal in size. Correction: right kidney measures ten point eight centimeters.'
     """
     audio_path = os.path.join(fixtures_dir, "test_b_correction.wav")
-    transcription = speech_service.transcribe(audio_path, model_name="small.en")
+    transcription = speech_service.transcribe(audio_path, model_name="base.en")
     raw_text = transcription["transcript"]
 
     report = structuring_engine.structure_transcript(
@@ -80,7 +80,7 @@ def test_voice_to_report_test_c_negation_and_laterality(speech_service):
     Audio: 'No gallstones are seen. No hydronephrosis is noted in the left kidney.'
     """
     audio_path = os.path.join(fixtures_dir, "test_c_negation.wav")
-    transcription = speech_service.transcribe(audio_path, model_name="small.en")
+    transcription = speech_service.transcribe(audio_path, model_name="base.en")
     raw_text = transcription["transcript"]
 
     report = structuring_engine.structure_transcript(
@@ -105,7 +105,7 @@ def test_voice_to_report_test_d_female_pelvis(speech_service):
     Audio: 'Uterus measures seven point two by three point five by four point one centimeters. Endometrium measures six millimeters. Both ovaries are normal in size.'
     """
     audio_path = os.path.join(fixtures_dir, "test_d_female.wav")
-    transcription = speech_service.transcribe(audio_path, model_name="small.en")
+    transcription = speech_service.transcribe(audio_path, model_name="base.en")
     raw_text = transcription["transcript"]
 
     report = structuring_engine.structure_transcript(
@@ -130,7 +130,7 @@ def test_voice_to_report_test_e_complex_eponyms(speech_service):
     Audio: 'Both kidneys demonstrate preserved corticomedullary differentiation. No calculus or hydroureter is noted.'
     """
     audio_path = os.path.join(fixtures_dir, "test_e_complex.wav")
-    transcription = speech_service.transcribe(audio_path, model_name="small.en")
+    transcription = speech_service.transcribe(audio_path, model_name="base.en")
     raw_text = transcription["transcript"]
 
     report = structuring_engine.structure_transcript(
@@ -149,7 +149,7 @@ def test_voice_to_report_test_f_ambiguous(speech_service):
     Audio: 'A small cyst measuring eight millimeters is noted.'
     """
     audio_path = os.path.join(fixtures_dir, "test_f_ambiguous.wav")
-    transcription = speech_service.transcribe(audio_path, model_name="small.en")
+    transcription = speech_service.transcribe(audio_path, model_name="base.en")
     raw_text = transcription["transcript"]
 
     report = structuring_engine.structure_transcript(

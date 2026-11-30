@@ -55,7 +55,7 @@ def test_full_e2e_male_workflow(client):
         audio_res = client.post(
             f"/api/reports/{report_id}/audio",
             files={"file": ("test_b_correction.wav", f, "audio/wav")},
-            data={"model_name": "small.en"}
+            data={"model_name": "base.en"}
         )
     assert audio_res.status_code == 200
     audio_rep = audio_res.json()

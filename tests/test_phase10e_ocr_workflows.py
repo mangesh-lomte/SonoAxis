@@ -464,7 +464,10 @@ def test_11_region_ocr_manual_and_auto_on_multi_pane_images(client):
     try:
         font = ImageFont.truetype("arial.ttf", 22)
     except Exception:
-        font = ImageFont.load_default()
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 22)
+        except Exception:
+            font = ImageFont.load_default()
 
     # Left pane noise: caliper annotation + depth ruler + telemetry
     draw.rectangle([(30, 80), (760, 800)], outline=(60, 80, 100), width=2)
